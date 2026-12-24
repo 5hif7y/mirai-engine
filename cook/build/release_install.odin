@@ -11,13 +11,14 @@ import "mirai:cook/workspace"
 import "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
 import "mirai:std/subprocess"
 import "mirai:store"
 
-release_target :: proc() -> kai.Release_Target {
+release_target :: proc() -> online.Release_Target {
     when ODIN_OS==.Windows {return .Windows_X86_64}
     else when ODIN_OS==.Darwin {return .Darwin_Arm64}
     else {return .Linux_X86_64}
@@ -74,18 +75,18 @@ release_catalog_fetch :: proc(url:string,detail:=false) -> []u8 {
     return data
 }
 
-release_catalog_read :: proc(data:[]u8,server,after:string) -> (kai.Public_Catalog,string) {
+release_catalog_read :: proc(data:[]u8,server,after:string) -> (online.Public_Catalog,string) {
     bad :: "Invalid public catalog."
     a:=context.temp_allocator
-    catalog:kai.Public_Catalog
+    catalog:online.Public_Catalog
     key:kai.Key
     if json.unmarshal(data,&catalog,allocator=a)!=nil ||
        !kai.hex_parse(catalog.key,key[:]) || key=={} {return {},bad}
     if _,pinned,ok:=kai.server_parse(server);!ok || pinned!=key {
         return {},"Catalog key does not match the configured server."
     }
-    if len(catalog.games)>kai.CATALOG_PAGE_SIZE || catalog.next!="" &&
-       (!kai.catalog_cursor_valid(catalog.next) || after!="" && catalog.next>=after) {return {},bad}
+    if len(catalog.games)>online.CATALOG_PAGE_SIZE || catalog.next!="" &&
+       (!online.catalog_cursor_valid(catalog.next) || after!="" && catalog.next>=after) {return {},bad}
     return catalog,""
 }
 
@@ -125,7 +126,7 @@ PLAY_SOURCE :: "mirai.play.source"
 // Preserve the signed template for fingerprinting, including the original version line
 // of an already published build. Only the selected manifest determines the installed ID.
 @(private)
-release_installed :: proc(dir:string,m:^kai.Release_Manifest,item:^kai.Release_Artifact,
+release_installed :: proc(dir:string,m:^online.Release_Manifest,item:^online.Release_Artifact,
                           fresh:bool) -> bool {
     a:=context.temp_allocator
     play:=project.path(dir,"mirai.play",allocator=a)
@@ -154,15 +155,15 @@ release_installed :: proc(dir:string,m:^kai.Release_Manifest,item:^kai.Release_A
 }
 
 // The launcher and CLI verify the same immutable files on every launch.
-release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string,
+release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_root:string,
                  transfer:^Release_Transfer=nil,current:=false,
                  launch:=false,invite:="") -> (
     r:Release_Install,why:string,
 ) {
     a:=context.temp_allocator
-    if l==nil || m==nil || kai.release_manifest_verify(m)!=.None {return {},"Invalid signed manifest"}
+    if l==nil || m==nil || online.release_manifest_verify(m)!=.None {return {},"Invalid signed manifest"}
     target:=release_target()
-    item:^kai.Release_Artifact
+    item:^online.Release_Artifact
     for &x in m.artifacts[:m.artifact_count] {if x.target==target {item=&x}}
     if item==nil {return {},fmt.tprintf("This release has no build for %v",target)}
     r.game_id,r.release_id=ka.hex(m.game_id[:]),ka.hex(m.release_id[:])
@@ -249,12 +250,12 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
 }
 
 @(private)
-Release_Remote :: struct {l:^remote.Session,m:^kai.Release_Manifest,a:^kai.Release_Artifact}
+Release_Remote :: struct {l:^remote.Session,m:^online.Release_Manifest,a:^online.Release_Artifact}
 
 @(private)
 release_remote_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
     r:=(^Release_Remote)(data)
-    return remote.release_read(r.l,r.m,r.a,offset,out)==.None
+    return online.release_read(r.l,r.m,r.a,offset,out)==.None
 }
 
 // The ranges of an archive fetched into file, each {offset, size, where file holds it}.
@@ -282,12 +283,12 @@ release_fetched_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
 // Downloads the tree, then only the frames no installed copy of the game holds, and rebuilds
 // the files into fresh. Every chunk is checked against the signed tree.
 @(private)
-release_fetch :: proc(l:^remote.Session,m:^kai.Release_Manifest,item:^kai.Release_Artifact,
+release_fetch :: proc(l:^remote.Session,m:^online.Release_Manifest,item:^online.Release_Artifact,
                       copies:[]string,stage,fresh:string,transfer:^Release_Transfer) -> string {
     a:=context.temp_allocator
     rr:=Release_Remote{l,m,item}
     p,pe:=release_plan({&rr,release_remote_read,i64(item.size)},blake3.Hash(item.tree),
-                       kai.RELEASE_BYTES_MAX,1000000)
+                       online.RELEASE_BYTES_MAX,1000000)
     if pe!=.None {
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return "Cancelled"}
         return fmt.tprintf("Cannot install game: %v",pe)
@@ -303,7 +304,7 @@ release_fetch :: proc(l:^remote.Session,m:^kai.Release_Manifest,item:^kai.Releas
     reads:=make([dynamic]kai.Span_Read,a)
     if kai.reads_merge(spans[:],RELEASE_FETCH_SLACK,max(i64),&reads)!=.None {return "Invalid game archive"}
     if transfer!=nil {
-        planned:=i64(len(p.tree)+len(p.frames)*size_of(kai.Release_Frame))
+        planned:=i64(len(p.tree)+len(p.frames)*size_of(online.Release_Frame))
         for r in reads {planned+=r.size}
         sync.atomic_store(&transfer.size,planned)
     }
@@ -317,7 +318,7 @@ release_fetch :: proc(l:^remote.Session,m:^kai.Release_Manifest,item:^kai.Releas
     for r in reads {
         for done:=i64(0);done<r.size; {
             piece:=buffer[:min(r.size-done,i64(len(buffer)))]
-            if err:=remote.release_read(l,m,item,r.offset+done,piece);err!=.None {return kai.error_text(err)}
+            if err:=online.release_read(l,m,item,r.offset+done,piece);err!=.None {return kai.error_text(err)}
             if n,we:=os.write(file,piece);we!=nil || n!=len(piece) {return "Cannot stage game archive"}
             done+=i64(len(piece))
         }
@@ -333,7 +334,7 @@ release_fetch :: proc(l:^remote.Session,m:^kai.Release_Manifest,item:^kai.Releas
 // All versions share saves. Hold the lock through verification and hand it to the
 // player so even a different launcher cannot replace or run the game until exit.
 release_game_lock :: proc(root,game:string) -> (workspace.Lock,string) {
-    id:kai.Game_Id
+    id:online.Game_Id
     if root=="" || !kai.hex_parse(game,id[:]) || id=={} {return {},"Invalid game ID"}
     path:=project.path(root,game,"play.lock",allocator=context.temp_allocator)
     lock,taken,_,failed:=workspace.lock_take(path,"Mirai Player")
@@ -352,7 +353,7 @@ release_start :: proc(lock:^workspace.Lock,desc:os.Process_Desc) -> (subprocess.
 
 // Only immediate release ID directories are managed. Saves and recovered copies stay put.
 release_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
-    id:kai.Game_Id
+    id:online.Game_Id
     if root=="" || !kai.hex_parse(game,id[:]) || id=={} {return nil,false}
     a:=context.temp_allocator
     folder:=root
@@ -366,7 +367,7 @@ release_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
     if e!=nil {return nil,false}
     versions:=make([dynamic]string,a)
     for entry in entries {
-        release:kai.Release_Id
+        release:online.Release_Id
         if entry.type!=.Directory || !kai.hex_parse(entry.name,release[:]) || release=={} {continue}
         dir:=release_install_dir(root,game,entry.name,a)
         info,err:=os.lstat(dir,a)
@@ -379,13 +380,13 @@ release_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
 // An invitation or an explicit version can install an older build alongside the current one.
 // Only delete a previous release whose entire contents still match its signed manifest.
 @(private)
-release_prune :: proc(l:^remote.Session,m:^kai.Release_Manifest,root,game:string) {
+release_prune :: proc(l:^remote.Session,m:^online.Release_Manifest,root,game:string) {
     copies,ok:=release_copies(root,game)
     if !ok {return}
     for dir in copies {
-        id:kai.Release_Id
+        id:online.Release_Id
         if !kai.hex_parse(os.base(dir),id[:]) || id==m.release_id {continue}
-        previous,e:=remote.release_get(l,m.game_id,id)
+        previous,e:=online.release_get(l,m.game_id,id)
         if e!=.None || previous.publisher!=m.publisher || previous.created_at>m.created_at {continue}
         for &item in previous.artifacts[:previous.artifact_count] {
             if item.target!=release_target() {continue}

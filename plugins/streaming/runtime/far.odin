@@ -297,7 +297,7 @@ far_proxy_seen :: proc(c:^Far_Pass,row:int) {
     }
     if section==nil {
         core.entity_map_remove(&shown.owners,e)
-        core.destroy(core.world_entities(c.world),e)
+        if core.destroy(core.world_entities(c.world),e) {core.prediction_fence_section(c.world)}
         return
     }
     section.proxy=e
@@ -309,7 +309,7 @@ far_proxy_seen :: proc(c:^Far_Pass,row:int) {
 @(private)
 far_proxy_drop :: proc(c:^Far_Pass,section:^Far_Section) {
     core.entity_map_remove(&c.shown.owners,section.proxy)
-    core.destroy(core.world_entities(c.world),section.proxy)
+    if core.destroy(core.world_entities(c.world),section.proxy) {core.prediction_fence_section(c.world)}
     section.proxy=core.NONE
 }
 
@@ -374,6 +374,7 @@ far_section_look :: proc(c:^Far_Pass,e:core.Entity) {
     if mesh=={} || !shows {return}
     commands:=core.commands_of(c.world)
     proxy:=core.commands_create(commands)
+    if proxy!=core.NONE {core.prediction_fence_section(c.world)}
     if above.entity!=core.NONE {core.commands_add(commands,proxy,core.Parent{above.entity,above.order})}
     core.commands_add(commands,proxy,pose)
     core.commands_add(commands,proxy,render.Mesh_Renderer{mesh=mesh,shape=.None,shadows=true})

@@ -142,10 +142,10 @@ heightfields_edge_to_edge_meet_and_a_brush_over_their_edge_writes_both :: proc(t
     for kind,side in ([2]Brush_Kind{.Hole,.Fill}) {
         meshes:=[4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh}
         dig(&w.terrain_requests,{kind=kind,center={32,0,0},radius=3,amount=1},owners[side])
-        terrain_test_tick(&w,&resident,&app,{playing=true},view)
+        terrain_test_tick(&w,&resident,&app,{},view)
         for _ in 0..<6 {
             for slot in w.data.work {if slot.kind==.Build && slot.owner==owners[side] {slot.counter.pending=1}}
-            terrain_test_tick(&w,&resident,&app,{playing=true},view)
+            terrain_test_tick(&w,&resident,&app,{},view)
             for slot in w.data.work {slot.counter.pending=0}
         }
         testing.expect(t,len(sa.staged)+len(sb.staged)>0)

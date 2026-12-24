@@ -152,7 +152,7 @@ plain_valid :: proc(data:rawptr,info:^runtime.Type_Info) -> bool {
 // marks. terrain_update and terrain_replay edit with it.
 @(private)
 data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:Change) {
-    work_wait(data,&entry.source)
+    work_wait(data,entry.id)
     previous_cost:=source_cost(&entry.source)
     if !brush_pages_read(entry,brush) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
@@ -161,7 +161,8 @@ data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:
     if change.error!=.None || !change.changed {return}
     if !source_coarse_update(&entry.source,change.low,change.high) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
-    data_mark(entry,change)
+    a,b:=change.low,change.high
+    data_mark(entry,change,source_check(&entry.source,{i32(a.x),i32(a.y),i32(a.z)},{i32(b.x),i32(b.y),i32(b.z)}))
     data.stats.edits+=1
     return
 }
@@ -242,7 +243,7 @@ grid_page_put :: proc(s:^Source,entry:^Data_Source,g:^Grid($T),size:[3]int,i:int
         when T==f32 {if limit>0 && !values_within(held,limit) {return}}
     } else if !valid(fill) {return}
     when T==f32 {if limit>0 && len(values)==0 && !(abs(fill)<=limit) {return}}
-    if !source_region_read(s,low,high,entry) || !grid_prepare(g,low,high,s.allocator) {return}
+    if !source_region_read(s,low,high,nil) || !grid_prepare(g,low,high,s.allocator) {return}
     page:=grid_page_ref(g,i,s.allocator)
     if page==nil || len(page.values)!=count {return}
     if len(values)>0 {
@@ -257,7 +258,7 @@ grid_page_put :: proc(s:^Source,entry:^Data_Source,g:^Grid($T),size:[3]int,i:int
 @(private)
 replay_page :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay) -> (change:Change) {
     s:=&entry.source
-    work_wait(data,s)
+    work_wait(data,entry.id)
     before:=source_cost(s)
     i:=int(replay.page)
     fill:=replay.fill
@@ -281,7 +282,7 @@ replay_page :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay) -> (cha
     if high.x<low.x {return}
     change={changed=true,low=low,high=high}
     if !source_coarse_update(s,low,high) {return {error=.Out_Of_Memory}}
-    data_mark(entry,change)
+    data_mark(entry,change,base.hash64(replay.values,u64(replay.fill)<<32|u64(replay.span)<<8|u64(replay.grid)))
     return
 }
 
@@ -356,7 +357,7 @@ terrain_replay :: proc(replays:^Terrain_Replays,events:^Terrain_Replay_Events,di
 replay_check :: proc(entry:^Data_Source,low,high:[3]i32) -> u64 {
     if high.x<low.x || high.y<low.y || high.z<low.z {return 0}
     s:=&entry.source
-    if !source_region_read(s,{int(low.x),int(low.y),int(low.z)},{int(high.x),int(high.y),int(high.z)},entry) {return 0}
+    if !source_region_read(s,{int(low.x),int(low.y),int(low.z)},{int(high.x),int(high.y),int(high.z)},nil) {return 0}
     return source_check(s,low,high)
 }
 
@@ -370,6 +371,16 @@ layers_check :: proc(s:^Source) -> u64 {
         a:=layer.auto
         put(&bytes,layer.material);put(&bytes,[3]f32{layer.tiling,layer.height_blend,layer.displacement})
         put(&bytes,u8(a.enabled));put(&bytes,[6]f32{a.slope.x,a.slope.y,a.height.x,a.height.y,a.softness.x,a.softness.y})
+    }
+    if s.kind==.Volume {
+        v:=s.interior
+        put(&bytes,v.wave);put(&bytes,v.wave_scale);put(&bytes,v.seed)
+        put(&bytes,v.strata_count);put(&bytes,v.vein_count)
+        for stratum in v.strata[:v.strata_count] {put(&bytes,stratum.layer);put(&bytes,stratum.depth)}
+        for vein in v.veins[:v.vein_count] {
+            put(&bytes,vein.layer);put(&bytes,vein.shape);put(&bytes,vein.scale)
+            put(&bytes,vein.amount);put(&bytes,vein.depth);put(&bytes,vein.seed)
+        }
     }
     return base.hash64(bytes[:])
 }
@@ -427,7 +438,7 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
         s:=&entry.source
         if s.kind!=head.info.kind || s.samples!=head.info.samples || s.cell!=head.info.cell || s.chunk_cells!=head.info.chunk_cells {return result,.Invalid}
         if s.layer_count==head.info.layer_count && s.layers==head.info.layers && s.layers_material==head.info.layers_material && s.interior==head.info.interior {return}
-        work_wait(data,s)
+        work_wait(data,entry.id)
         before:=source_cost(s)
         s.layer_count=head.info.layer_count
         s.layers=head.info.layers
@@ -443,8 +454,13 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
     next.id=replay.source
     if entry!=nil {next.stamp,next.change=entry.stamp,entry.change+1} else {next.change=1}
     if !data_chunks_allocate(&next,allocator,data.jobs) {data_entry_free(&next);return result,.Out_Of_Memory}
+    // A whole head can replace even an unedited grid of the same origin.
+    s:=&next.source
+    grid:=[6]u32{u32(s.kind),s.samples.x,s.samples.y,s.samples.z,s.chunk_cells,transmute(u32)s.cell}
+    next.content=base.hash64(mem.ptr_to_bytes(&grid),layers_check(s))
+    for &edit in next.edits {edit=next.content}
     if entry!=nil {
-        work_wait(data,&entry.source)
+        work_wait(data,entry.id)
         data.samples=u32(max(int(data.samples)-source_cost(&entry.source),0))
         data_entry_free(entry)
         entry^=next

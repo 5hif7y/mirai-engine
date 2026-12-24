@@ -1,6 +1,7 @@
 package mirai_physics
 
 import cmath "core:math"
+import math "mirai:std/math"
 
 // A joint is one six-axis record: the three linear and the three angular axes of frame A, each free, locked
 // or limited and with an optional drive. Two or three limited linear axes share one limit, on the length of
@@ -465,8 +466,9 @@ angular_axes_solve :: proc "contextless" (st:^Step,js:^Joint_Solver,v:^Joint_Vel
     angle2:=dot(rotation,rotation)
     coefficient:f32=1.0/12
     if angle2>1e-6 {
-        angle:=cmath.sqrt(angle2)
-        coefficient=(1-0.5*angle/cmath.tan(0.5*angle))/angle2
+        half:=0.5*cmath.sqrt(f64(angle2)) // in f64: a small angle leaves few digits of the difference
+        s,c:=math.sincos_det_f64(half)
+        coefficient=f32((1-half*c/s)/f64(angle2))
     }
     cone:=axes_cone(js.axes.angular_axes)
     for axis,i in js.axes.angular_axes {

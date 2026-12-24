@@ -30,7 +30,7 @@ live_draft_make :: proc(w:^Live_Work) -> string {
     if len(w.changes)==0 || len(w.changes)>LIVE_CHANGES {
         return fmt.tprintf("a proposal holds 1 to %d files",LIVE_CHANGES)
     }
-    parent,e:=vcs.change_get(s,w.revision,a)
+    parent,e:=vcs.commit_get(s,w.revision,a)
     if e!=.None {return "The base revision is unavailable"}
     // Rebase a sparse pair of trees. The assets subtree never has to be read.
     old,edited:[LIVE_CHANGES]vcs.File
@@ -70,19 +70,19 @@ live_draft_make :: proc(w:^Live_Work) -> string {
     if totals,e:=vcs.tree_totals(s,tree);e!=.None || totals.conflicts!=0 {
         return "The proposed tree has conflicts"
     }
-    team:remote.Team
-    if remote.team_open(&team,s)!=.None {return "Cannot read the writer's Kai identity"}
-    defer remote.team_close(&team)
-    change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),parents={w.revision},
-                       tree=tree,author=team.identity.key}
-    rev,signed:=vcs.change_put(s,&change,&team.identity)
+    machine:remote.Machine
+    if remote.machine_open(&machine,s)!=.None {return "Cannot read the writer's Kai identity"}
+    defer remote.machine_close(&machine)
+    commit:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),parents={w.revision},
+                       tree=tree,author=machine.identity.key}
+    rev,signed:=vcs.commit_put(s,&commit,&machine.identity)
     if signed!=.None || store.commit(s)!=.None {return "Cannot record the signed proposal"}
-    if w.org!={} {
+    if w.team!={} {
         se:remote.Session
-        if remote.team_connect(&team,w.org,&se,&w.stop)!=.None {return "Cannot reach the Kai server"}
+        if remote.machine_connect(&machine,w.team,&se,&w.stop)!=.None {return "Cannot reach the Kai server"}
         defer remote.session_close(&se)
-        err:=remote.push(&se,s,w.org,w.repo,rev,{w.revision})
-        if err==.None {err=remote.ephemeral_set(&se,w.org,w.repo,live_ref(rev),rev,3600)}
+        err:=remote.push(&se,s,w.team,w.repo,rev,{w.revision})
+        if err==.None {err=remote.ephemeral_set(&se,w.team,w.repo,live_ref(rev),rev,3600)}
         if err!=.None {return fmt.tprintf("Cannot share the proposal (%v)",err)}
     }
     w.draft={w.revision,rev}
@@ -100,30 +100,30 @@ live_code_path :: proc(path,assets:string) -> bool {
 @(private)
 live_draft_read :: proc(w:^Live_Work) -> string {
     d,s,a:=w.draft,w.storage,context.temp_allocator
-    parent,e:=vcs.change_get(s,d.parent,a)
+    parent,e:=vcs.commit_get(s,d.parent,a)
     if e!=.None {return "Unknown base revision"}
     se:remote.Session
     defer remote.session_close(&se)
-    if w.org!={} {
-        team:remote.Team
-        if remote.team_open(&team,s)!=.None {return "Cannot open Kai"}
-        defer remote.team_close(&team)
-        if remote.team_connect(&team,w.org,&se,&w.stop)!=.None {return "Cannot reach Kai"}
-        ref,err:=remote.ephemeral_get(&se,w.org,w.repo,live_ref(d.revision))
+    if w.team!={} {
+        machine:remote.Machine
+        if remote.machine_open(&machine,s)!=.None {return "Cannot open Kai"}
+        defer remote.machine_close(&machine)
+        if remote.machine_connect(&machine,w.team,&se,&w.stop)!=.None {return "Cannot reach Kai"}
+        ref,err:=remote.ephemeral_get(&se,w.team,w.repo,live_ref(d.revision))
         if err!=.None || ref.revision!=d.revision || ref.author!=w.author {return "Invalid Kai draft"}
-        if remote.pull_graph(&se,s,w.org,w.repo,d.revision,{d.parent})!=.None {
+        if remote.pull_graph(&se,s,w.team,w.repo,d.revision,{d.parent})!=.None {
             return "Cannot fetch the proposed change"
         }
     }
-    raw,get:=vcs.object_get(s,d.revision,.Change,a)
-    if get!=.None || !vcs.change_verify(raw) {return "Invalid proposal signature"}
-    change,read:=vcs.change_decode(raw,a)
-    if read!=.None || change.author!=w.author || len(change.parents)!=1 ||
-       change.parents[0]!=d.parent || len(change.attachments)!=0 || len(change.coauthors)!=0 {
+    raw,get:=vcs.object_get(s,d.revision,.Commit,a)
+    if get!=.None || !vcs.commit_verify(raw) {return "Invalid proposal signature"}
+    commit,read:=vcs.commit_decode(raw,a)
+    if read!=.None || commit.author!=w.author || len(commit.parents)!=1 ||
+       commit.parents[0]!=d.parent || len(commit.attachments)!=0 || len(commit.coauthors)!=0 {
         return "The change does not match its writer or base"
     }
     diffs:=make([dynamic]vcs.Diff,a)
-    if vcs.tree_diff(s,parent.tree,change.tree,&diffs,a)!=.None ||
+    if vcs.tree_diff(s,parent.tree,commit.tree,&diffs,a)!=.None ||
        len(diffs)==0 || len(diffs)>LIVE_CHANGES {return "Invalid proposal diff"}
     objects:=[LIVE_CHANGES]store.Hash{}
     total,original:=u64(0),u64(0)
@@ -142,7 +142,7 @@ live_draft_read :: proc(w:^Live_Work) -> string {
         total+=diff.after.size
         objects[i]=diff.after.address
     }
-    if w.org!={} && remote.fetch_objects(&se,s,w.org,w.repo,objects[:len(diffs)],d.revision)!=.None {
+    if w.team!={} && remote.fetch_objects(&se,s,w.team,w.repo,objects[:len(diffs)],d.revision)!=.None {
         return "Cannot fetch the proposed files"
     }
     if reserve(&w.changes,len(diffs))!=nil {return "Out of memory"}
@@ -185,13 +185,13 @@ live_workspace_read :: proc(w:^Live_Work) -> string {
 // writer or an unavailable server leaves it to the one-hour expiry.
 @(private)
 live_draft_drop :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
-    if revision=={} || st.org=={} {return}
+    if revision=={} || st.team=={} {return}
     live_drafts_poll(&st.live)
     for &slot in st.live.dropping {
         if slot!=nil {continue}
         w:=new(Live_Work,runtime.heap_allocator())
         if w==nil {return}
-        w.storage,w.org,w.repo,w.draft.revision=&s.store,st.org,st.repo,revision
+        w.storage,w.team,w.repo,w.draft.revision=&s.store,st.team,st.repo,revision
         if live_work_start(w,.Drop) {slot=w} else {live_work_destroy(w)}
         return
     }

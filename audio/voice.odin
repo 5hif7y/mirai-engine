@@ -1,5 +1,6 @@
 package mirai_audio
 
+import "core:math"
 import "core:sync"
 import "mirai:std/base"
 
@@ -50,7 +51,12 @@ Voice_Desc :: struct {
     // The speed of sound in the vocal tract of a voice over that in the air it was recorded in: above 0 its
     // formants move by it (formants.odin, voice_set_formants), the voice FORMANT_FRAME samples late; 0: as recorded.
     formants:f32,
+    // dB it falls over the length of the sound besides what the sound does, evenly in dB (exponentially), whatever its
+    // pitch: a sound that dies away exponentially dies faster by it, or slower below 0. Clamped to [FALL_MIN,FALL_MAX].
+    fall:f32,
 }
+FALL_MIN :: f32(-30)
+FALL_MAX :: f32(600)
 VOICE_DEFAULT :: Voice_Desc{volume=1,pitch=1,rotation=1,attenuation=ATTENUATION_DEFAULT,directivity={power=1},transmission=TRANSMISSION_DEFAULT,crossing=CROSSING_WHOLE}
 
 // Frames of the ramp to silence of a voice that is stopped without a fade
@@ -85,7 +91,7 @@ voice_shadow_free :: proc(m:^Mixer,index:u32) {
 // the world is invalid, no voice or feed is available, or the command queue is full.
 voice_play :: proc(m:^Mixer,sound:Sound,desc:Voice_Desc=VOICE_DEFAULT) -> Voice {
     slot:=sound_slot(m,sound)
-    if slot==nil || !bus_valid(m,desc.bus) || desc.spatial && !voice_desc_finite(desc) || desc.listener>=LISTENERS_MAX || !(desc.delay>=0 && desc.delay<=max(f32)) || !finite(desc.lowpass) || !(desc.formants>=0) || !finite(desc.formants) {return 0}
+    if slot==nil || !bus_valid(m,desc.bus) || desc.spatial && !voice_desc_finite(desc) || desc.listener>=LISTENERS_MAX || !(desc.delay>=0 && desc.delay<=max(f32)) || !finite(desc.lowpass) || !(desc.formants>=0) || !finite(desc.formants) || !finite(desc.fall) {return 0}
     feed:=i32(-1)
     if slot.source.kind!=.None {
         if m.free_feed_count==0 {m.counters.feeds_busy+=1;return 0}
@@ -127,6 +133,7 @@ voice_play :: proc(m:^Mixer,sound:Sound,desc:Voice_Desc=VOICE_DEFAULT) -> Voice 
         listener=desc.listener,
         lowpass=max(desc.lowpass,0),
         formants=0 if desc.formants==0 else clamp(desc.formants,FORMANT_SCALE_MIN,FORMANT_SCALE_MAX),
+        fall=clamp(desc.fall,FALL_MIN,FALL_MAX)*(math.LN10/20)/f32(slot.frames) if slot.frames>0 else 0,
     }
     frames:=slot.frames
     offset:u32

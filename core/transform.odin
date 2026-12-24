@@ -185,7 +185,10 @@ transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierar
             if row:=row_of(worlds,e);row>=0 {
                 old:=view_at(worlds,row)
                 previous:=mm.transform_compose(jumped.by,old.previous)
-                if previous!=old.previous {edit_dirty_at(worlds,row).previous=previous}
+                if previous!=old.previous {
+                    edit_dirty_at(worlds,row).previous=previous
+                    if previous!=old.transform {moving_track(propagation,e)}
+                }
             }
             e=subtree_next(hierarchy,jumped.entity,e)
         }
@@ -203,6 +206,7 @@ transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierar
 @(private)
 transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^Table(World_Transform),p:^Propagation,tick:bool) {
     p.pass+=1
+    start:=len(worlds.pending)
     previous_moving:[]Entity
     if tick {
         p.ticks+=1
@@ -253,6 +257,11 @@ transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^
             if p.computed[entity_index(item.entity)]!=p.pass {subtree_compute(locals,h,worlds,p,item.entity,tick)}
         }
     }
+    // A full walk after restore visits siblings in hierarchy order. Sparse
+    // updates visit only dirty branches. Settle their row changes identically.
+    if len(worlds.pending)-start>1 {
+        slice.sort_by(worlds.pending[start:],proc(a,b:Pending) -> bool {return a.entity<b.entity})
+    }
     // What moved the tick before and not in this one stops between two places.
     for e in previous_moving {
         if i:=entity_index(e);i<len(p.computed) && p.computed[i]==p.pass {continue}
@@ -280,13 +289,18 @@ transform_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^T
         next:=World_Transform{world,tick?current.transform:current.previous}
         // A row is written only when it changes: its readers see what moved.
         if next!=current {edit_dirty_at(worlds,row)^=next}
-        if next.previous!=next.transform && p.listed[i]!=p.ticks+1 {
-            p.listed[i]=p.ticks+1
-            append(&p.moving,e)
-        }
+        if next.previous!=next.transform {moving_track(p,e)}
     } else {
         add(worlds,e,World_Transform{world,world})
     }
+}
+
+@(private)
+moving_track :: proc(p:^Propagation,e:Entity) {
+    i:=entity_index(e)
+    if i>=len(p.listed) || p.listed[i]==p.ticks+1 {return}
+    p.listed[i]=p.ticks+1
+    append(&p.moving,e)
 }
 
 // An entity and what hangs from it, down to those without a Transform.

@@ -20,9 +20,28 @@ import "core:time"
 // every one that holds a dead chunk); writes the next generation of every
 // sealed pack, refs folded; and removes the replaced packs. Packs of live writers, which hold their lock, are never
 // touched; a pack whose writer ended is folded up to its last commit.
+//
+// Copying what lives takes room before the packs it leaves are removed. The
+// root may keep a file of RESERVE_FILE that only takes room: a sweep the volume
+// has none for removes it, copies, and makes it again once the packs are gone.
+// Packs whose copies still do not fit wait for the next sweep.
 
 @(private) TMP_STALE :: time.Hour
 @(private) GONE_PREFIX :: "gone-"
+
+RESERVE :: 64<<20 // bytes a root of a machine or a server keeps for its sweeps (Sweep_Options.reserve)
+@(private) RESERVE_FILE :: "reserve"
+@(private) RESERVE_PIECE :: 1<<20
+@(private) SWEEP_SPARE :: 1<<20 // room a sweep leaves beyond what it reckons it writes
+
+// Why a sweep left something it could have reclaimed.
+Sweep_Incomplete :: enum u8 {
+    None,
+    Busy,        // another sweep runs, or a batch is open (Sweep_Result.busy)
+    Unreadable,  // a root does not walk whole (Sweep_Result.incomplete)
+    No_Room,     // the volume had no room to copy what lives of some packs: they wait for the next sweep
+    Undeletable, // files would not delete (Sweep_Result.skipped)
+}
 
 Sweep_Result :: struct {
     bytes:i64,    // of the packs removed and closed: freed, unless another process holds them
@@ -32,6 +51,11 @@ Sweep_Result :: struct {
     skipped:int,  // files that would not delete, left for the next sweep
     busy:bool,    // another sweep runs, or a batch is open: nothing was swept, sweep again later
     incomplete:bool, // a chunk a root reaches is not here, or does not read as the node it is named as; with whole, nothing was reclaimed
+    bytes_live:i64,      // stored bytes of the chunks that stay
+    bytes_freed:i64,     // bytes less the packs it wrote in their place: what the packs folder shrank by
+    packs_compacted:int, // of packs: those whose live chunks were copied into another
+    duration_ns:i64,     // the whole call, its waits too
+    incomplete_reason:Sweep_Incomplete, // the first of its reasons that holds
 }
 
 Usage :: struct {
@@ -82,6 +106,7 @@ Sweep :: struct {
     compacted:[]bool,       // per pack of the store
     out:Sweep_Out,
     result:Sweep_Result,
+    written:i64,            // bytes of the packs it wrote
     reclaim:bool,
     since:i64,              // what was written or touched from then on stays; max(i64): nothing by that
 }
@@ -119,12 +144,29 @@ Sweep_Options :: struct {
     // (Sweep_Result.incomplete) says the store lost something: the sweep
     // then knows nothing of what hangs under it, and reclaims nothing.
     whole:bool,
+    // Bytes of the file the root keeps for a sweep on a full volume (RESERVE),
+    // made at the end when the volume takes half as many again. 0: the one there, if
+    // any, is used and made again; negative: it is removed.
+    reserve:i64,
 }
 
 // Without options.wait a sweep never waits: while another sweep runs or a
 // batch is open, of any value, it returns busy and sweeps nothing.
 sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Result,error:Error) {
     if s==nil || s.state==nil {return {},.Invalid_Argument}
+    began:=time.tick_now()
+    result,error=sweep_run(s,live,options)
+    result.duration_ns=i64(time.tick_since(began))
+    switch {
+    case result.busy: result.incomplete_reason=.Busy
+    case result.incomplete: result.incomplete_reason=.Unreadable
+    case result.incomplete_reason==.None && result.skipped>0: result.incomplete_reason=.Undeletable
+    }
+    return result,error
+}
+
+@(private)
+sweep_run :: proc(s:^Store,live:[]Hash,options:Sweep_Options) -> (result:Sweep_Result,error:Error) {
     at:=options.now.? or_else time.now()
     state:=s.state
     sync.mutex_lock(&state.gate)
@@ -140,6 +182,10 @@ sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Re
     locked:=file_lock(state.root_lock,.Exclusive,options.wait) or_return
     if !locked {return {busy=true},.None}
     defer file_unlock(state.root_lock)
+    reserve:=options.reserve
+    if reserve==0 {reserve=reserve_bytes(s)}
+    // Also after an error: the packs a sweep did remove left room.
+    defer reserve_keep(s,reserve)
     // This value's own pack is sealed, so that what it wrote is folded too.
     if state.writer.open {
         writer_seal_locked(s) or_return
@@ -176,7 +222,46 @@ sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Re
     }
     refresh_locked(s) or_return
     generations_prune(s) or_return
+    w.result.bytes_freed=max(w.result.bytes-w.written,0)
     return w.result,.None
+}
+
+// The bytes of the file RESERVE_FILE of the root; 0 without one.
+@(private)
+reserve_bytes :: proc(s:^Store) -> i64 {
+    buffer:[PATH_BYTES]u8
+    path,error:=join(&buffer,s.root,RESERVE_FILE)
+    if error!=.None {return 0}
+    info,missing:=os.stat(path,context.temp_allocator)
+    return 0 if missing!=nil else info.size
+}
+
+// Makes RESERVE_FILE hold bytes, or removes it when they are none. It is only
+// made when the volume takes half as many again: it must not fill the volume
+// itself. Its bytes are random, so that no file system keeps them in less, and
+// written, so that the volume gives them now. A failure costs the reserve alone.
+@(private)
+reserve_keep :: proc(s:^Store,bytes:i64) {
+    held:=reserve_bytes(s)
+    if held==max(bytes,0) {return}
+    if held>0 {reserve_release(s)}
+    if bytes<=0 || io_room(s)<bytes+bytes/2 {return}
+    piece,e:=make([]u8,RESERVE_PIECE,context.temp_allocator)
+    if e!=nil {return}
+    defer delete(piece,context.temp_allocator)
+    crypto.rand_bytes(piece)
+    pieces,f:=make([][]u8,int((bytes+RESERVE_PIECE-1)/RESERVE_PIECE),context.temp_allocator)
+    if f!=nil {return}
+    defer delete(pieces,context.temp_allocator)
+    for &p,i in pieces {p=piece[:min(bytes-i64(i)*RESERVE_PIECE,RESERVE_PIECE)]}
+    buffer:[PATH_BYTES]u8
+    if path,error:=join(&buffer,s.root,RESERVE_FILE);error==.None {_=file_write(s,s.root,path,pieces)}
+}
+
+@(private)
+reserve_release :: proc(s:^Store) {
+    buffer:[PATH_BYTES]u8
+    if path,error:=join(&buffer,s.root,RESERVE_FILE);error==.None {_=io_remove(s,path)}
 }
 
 @(private)
@@ -396,18 +481,21 @@ sweep_compact :: proc(w:^Sweep) -> Error {
     e:mem.Allocator_Error
     w.compacted,e=make([]bool,count,s.state.allocator)
     if e!=nil {return .Out_Of_Memory}
-    total,live,chunks:=make([]i64,count,context.temp_allocator),make([]i64,count,context.temp_allocator),make([]int,count,context.temp_allocator)
+    total,live,copies:=make([]i64,count,context.temp_allocator),make([]i64,count,context.temp_allocator),make([]i64,count,context.temp_allocator)
     defer {
         delete(total,context.temp_allocator)
         delete(live,context.temp_allocator)
-        delete(chunks,context.temp_allocator)
+        delete(copies,context.temp_allocator)
+    }
+    // copies: what the live chunks of a pack take at most in another, with their heads and its trailer.
+    copy_bytes :: proc(l:Location) -> i64 {
+        return i64(l.stored)+i64(1)<<l.align+size_of(Frame_Head)+size_of(Hash)+size_of(Location)
     }
     for l,i in g.locations {
         pack:=g.map_pack[l.pack]
         if location_dead(s,pack,l) {continue}
         total[pack]+=i64(l.stored)
-        chunks[pack]+=1
-        if w.marks_generation[i] {live[pack]+=i64(l.stored)}
+        if w.marks_generation[i] {live[pack]+=i64(l.stored);copies[pack]+=copy_bytes(l)}
     }
     for k,i in state.table.keys {
         if k=={} {continue}
@@ -415,9 +503,9 @@ sweep_compact :: proc(w:^Sweep) -> Error {
         pack:=int(l.pack)
         if location_dead(s,pack,l) {continue}
         total[pack]+=i64(l.stored)
-        chunks[pack]+=1
-        if w.marks_table[i] {live[pack]+=i64(l.stored)}
+        if w.marks_table[i] {live[pack]+=i64(l.stored);copies[pack]+=copy_bytes(l)}
     }
+    for bytes in live {w.result.bytes_live+=bytes}
     small:=0
     for &p,i in state.packs {
         if pack_foldable(&p) && total[i]<PACK_SMALL && live[i]==total[i] {small+=1}
@@ -429,6 +517,10 @@ sweep_compact :: proc(w:^Sweep) -> Error {
         // is written, which frees space on a full volume: the generation keeps
         // its refs, and what it held is dead to every reader.
         if p.indexed && live[i]==0 {pack_remove(w,i)}
+    }
+    sweep_fit(w,total,live,copies) or_return
+    for compacted,i in w.compacted {
+        if compacted && live[i]>0 {w.result.packs_compacted+=1}
     }
     // Copy each live chunk once, preserving its latest timestamp.
     chosen:=make(map[Hash]int,16,context.temp_allocator)
@@ -480,6 +572,48 @@ sweep_compact :: proc(w:^Sweep) -> Error {
     return sweep_out_seal(w)
 }
 
+// Keeps what the sweep writes, the copies and the next generation, within the
+// room of the volume: without it the reserve goes, and then the packs that
+// free least for what copying them takes are left as they are. A pack of a
+// writer that ended has no trailer, so it is always copied.
+@(private)
+sweep_fit :: proc(w:^Sweep,total,live,copies:[]i64) -> Error {
+    s:=w.s
+    state:=s.state
+    g:=&state.generation
+    need:=i64(SWEEP_SPARE+size_of(Idx_Head)+FANOUT*4)
+    need+=i64(len(g.addresses)+state.table.count)*(size_of(Hash)+size_of(Location))
+    need+=i64(len(g.refs)+len(state.refs))*(size_of(Idx_Ref)+2*(NAME_MAX+1))+i64(len(state.packs)+1)*size_of(Idx_Pack)
+    order:=make([dynamic]int,0,len(w.compacted),context.temp_allocator)
+    defer delete(order)
+    for compacted,i in w.compacted {
+        if !compacted || state.packs[i].gone {continue}
+        need+=copies[i]
+        if state.packs[i].dead || copies[i]==0 {continue}
+        if _,e:=append(&order,i);e!=nil {return .Out_Of_Memory}
+    }
+    room:=io_room(s)
+    if need<=room {return .None}
+    reserve_release(s)
+    room=io_room(s)
+    if need<=room {return .None}
+    Gain :: struct {total,live,copies:[]i64}
+    gain:=Gain{total,live,copies}
+    context.user_ptr=&gain
+    slice.sort_by(order[:],proc(a,b:int) -> bool {
+        g:=(^Gain)(context.user_ptr)
+        x,y:=f64(g.total[a]-g.live[a])/f64(g.copies[a]),f64(g.total[b]-g.live[b])/f64(g.copies[b])
+        return x<y if x!=y else a<b
+    })
+    for i in order {
+        if need<=room {break}
+        w.compacted[i]=false
+        need-=copies[i]
+        w.result.incomplete_reason=.No_Room
+    }
+    return .None
+}
+
 @(private)
 Moved :: struct {
     pack:int,
@@ -511,7 +645,9 @@ sweep_out_add :: proc(w:^Sweep,address:Hash,bytes:[]u8,from:Location) -> Error {
     if out.file==nil {
         crypto.rand_bytes(out.id.writer[:])
         buffer:[PATH_BYTES]u8
-        out.file=io_create(s,pack_path(s,"packs",out.id,&buffer) or_return) or_return
+        path:=pack_path(s,"packs",out.id,&buffer) or_return
+        out.file=io_create(s,path) or_return
+        io_folder_sync(s,path[:strings.last_index_byte(path,'/')])
         head:=Pack_Head{writer=out.id.writer,created=w.now}
         copy(head.magic[:],PACK_MAGIC)
         io_write_at(s,out.file,mem.ptr_to_bytes(&head),0) or_return
@@ -552,6 +688,7 @@ sweep_out_seal :: proc(w:^Sweep) -> Error {
     if out.file==nil {return .None}
     sweep_out_flush(w) or_return
     size:=pack_seal(s,out.file,out.frames[:],out.end,w.now) or_return
+    w.written+=size
     index:=pack_add_locked(s,out.id) or_return
     files_make_room_locked(s)
     s.state.files+=1
@@ -659,7 +796,7 @@ generation_publish :: proc(w:^Sweep) -> Error {
         ns,_:=generation_string(g,r.namespace)
         name,_:=generation_string(g,r.name)
         key_buffer:[2*NAME_MAX+1]u8
-        if v,folded:=state.refs[ref_key(ns,name,&key_buffer)];folded && v.time>r.time {continue}
+        if v,folded:=state.refs[ref_key(ns,name,&key_buffer)];folded && ref_after(v.address,v.time,r.address,r.time) {continue}
         if _,e:=append(&collect.refs,Folded{ns,name,{},r.time});e!=nil {return .Out_Of_Memory}
     }
     for key,v in state.refs {
@@ -674,7 +811,7 @@ generation_publish :: proc(w:^Sweep) -> Error {
     kept:=0
     for r in collect.refs {
         if kept>0 && ref_compare(collect.refs[kept-1].namespace,collect.refs[kept-1].name,r.namespace,r.name)==0 {
-            if r.time>collect.refs[kept-1].time {collect.refs[kept-1]=r}
+            if last:=collect.refs[kept-1];ref_after(r.address,r.time,last.address,last.time) {collect.refs[kept-1]=r}
             continue
         }
         collect.refs[kept]=r

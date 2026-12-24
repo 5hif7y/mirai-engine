@@ -143,11 +143,15 @@ ray_cuts_update :: proc(r: ^Renderer, eye: Vec3) {
 	}
 }
 
+@(private)
+mesh_rays_wait :: #force_inline proc "contextless" (m: Mesh_Record) -> bool {return m.rays_on_show && m.first_instance < 0}
+
 // Whether cut k of a mesh has its native BLAS built: the one it always has
 // (ray_cut_always); another while an instance wanted it within RAY_CUT_KEEP
 // frames. Under pressure keep only cuts in use and the mandatory cut.
 @(private)
 ray_cut_wanted :: proc "contextless" (r: ^Renderer, m: Mesh_Record, k: int) -> bool {
+	if mesh_rays_wait(m) {return false}
 	ray := m.rays[k]
 	if k == ray_cut_always(m) || ray.traced == r.scene.ray_cut_frame + 1 {return true}
 	if r.budget.tight || ray.wanted == 0 || r.frame + 1 - ray.wanted > RAY_CUT_KEEP {return false}

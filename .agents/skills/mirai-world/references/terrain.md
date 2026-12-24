@@ -25,10 +25,19 @@ saved.
 ## Geometry and collision
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
-  (simulation sources, bodies, settings), so every end and every replay has the same.
+  (simulation sources, bodies, settings) and the locally adopted content generation.
+  Pending ground has no collider. Prediction can fall until it loads or the server corrects it.
+- A game submits visual pieces as frame instances from `Terrain_Visual`. The editor keeps
+  `Terrain_Chunk` children for picking. A dedicated server builds collision alone.
+- Keep compressed blocks with the adopted source. Page residency changes no simulation
+  revision. Empty collision nodes are part of coverage even without collider entities.
 - Near what moves it is exact in the same tick, and far away coarse until its turn. What does not
   fit is `terrain.collider_budget` or `terrain.ground_budget`.
 - Different levels of detail share their borders, so there are no cracks.
+- In a section that is `Loaded` and off, its terrain already collides: a Volume fills one node per
+  turn, and the ground under its bodies turns exact before they are on. The tick that activates it
+  waits only for what is missing. Keep the terrain at the root of its scene: what hangs from an
+  entity that is off is off too.
 
 ## Materials and layers
 
@@ -87,7 +96,16 @@ gets only what differs from the file.
 ## Jobs, publishing and residency
 
 Meshes are made in jobs, nearest first and with a budget per frame. The pieces a stroke touches
-change together. Only a volume without collision near a body builds at once.
+change together. A game waits for what it draws only while it opens and when `View.cut` says the
+view jumped: set it on a teleport. As the player moves, terrain that arrives where nothing shows
+takes jobs of the frame, the coarsest nodes first, and is refined behind them.
+
+- `Terrain_Resident_Stats.visual` and `.fixed` count what each kind of call waited for (`waited`,
+  `wait_ns`).
+- A job reads its source through views of its own, never through the table of the sources. A change
+  waits for the readers of that source alone (`work_wait`, `visual_follow`).
+- A collision job that outlives its tick reads its pages into a private copy (`work_solid`) and its
+  result enters the world only in the tick that needs it, so when it ends decides nothing.
 
 ## Tree and nodes
 

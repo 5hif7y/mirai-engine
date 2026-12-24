@@ -2,8 +2,11 @@
 #+private
 package platform
 
+import "base:intrinsics"
 import "base:runtime"
+import "core:mem"
 import win32 "core:sys/windows"
+import "mirai:std/x86"
 
 foreign import kernel32 "system:Kernel32.lib"
 
@@ -17,7 +20,152 @@ MODULE_UNCHANGED_REFCOUNT :: 0x2
 
 Crash_Sink :: win32.HANDLE
 
-_crash_handler_install :: proc() {win32.SetUnhandledExceptionFilter(crash_filter)}
+// Windows calls the unhandled exception filter only after walking the whole
+// stack, and it cannot walk a procedure without unwind data: it ends the
+// process there, with no report. The vectored exception handler runs before
+// that walk and reports those faults; the filter, every other. It goes last
+// of the vectored handlers: one that takes the exception has done so before.
+_crash_handler_install :: proc() {
+    win32.SetUnhandledExceptionFilter(crash_filter)
+    win32.AddVectoredExceptionHandler(0,crash_vectored)
+}
+
+// Of the process, as its handlers are: the thread that writes a report, 0
+// when none, and the fault of the last report.
+@(private="file") crash_thread:win32.DWORD
+@(private="file") crash_reported:struct {thread:win32.DWORD,at:rawptr,stack:u64}
+
+CRASH_ARENA :: 4*1024*1024 // the opcodes of x86.tables_make
+CRASH_WALK_MAX :: 1<<20    // frames: a stack of 8 MiB overflowed by a procedure that keeps nothing
+
+// Pages asked of the system, not of the heap, which a crash may have broken;
+// nor of the stack, which may be the one that overflowed.
+Crash_Room :: struct {
+    info:^win32.EXCEPTION_POINTERS,
+    lo,hi:u64,     // the stack of the thread that faulted
+    thread:win32.DWORD,
+    vectored:bool, // only a fault Windows loses is reported
+    ctx:Aligned_Context,
+    code:Code_Unwinder,
+    symbol_path:[SYMBOL_PATH_MAX]u8,
+    arena:[CRASH_ARENA]u8,
+}
+
+// The unwinder by code of the room; nil when its tables do not fit.
+crash_code :: proc(room:^Crash_Room) -> ^Code_Unwinder {
+    if room.code.walk.tables!=nil {return &room.code}
+    arena:mem.Arena
+    mem.arena_init(&arena,room.arena[:])
+    context.allocator=mem.arena_allocator(&arena)
+    error:mem.Allocator_Error
+    room.code.walk.tables,error=x86.tables_make()
+    return &room.code if error==nil else nil
+}
+
+// A fault that ends the process unless something handles it, and not what
+// programs raise as they run (a C++ exception, the name of a thread).
+crash_is_fault :: proc "contextless" (code:win32.DWORD) -> bool {
+    switch code {
+    case 0x80000002,0x80000003,0xC0000005,0xC0000006,0xC000001D,0xC000008C,0xC0000094,0xC0000095,0xC0000096,0xC00000FD: return true
+    }
+    return false
+}
+
+// Whether Windows loses the stack of the fault before anything that may handle it.
+crash_is_lost :: proc(room:^Crash_Room) -> bool {
+    ctx:=&room.ctx.ctx
+    ctx^=room.info.ContextRecord^
+    lo,hi:=room.lo,room.hi
+    code:^Code_Unwinder
+    for i in 0..<CRASH_WALK_MAX {
+        if ctx.Rip==0 && i>0 {return false}
+        if code==nil {
+            image:u64
+            if RtlLookupFunctionEntry(ctx.Rip,&image,nil)==nil {code=crash_code(room)}
+        }
+        handler:rawptr
+        switch stack_step(ctx,lo,hi,i==0,code,&handler) {
+        case .End:  return ctx.Rsp>=lo && ctx.Rsp<hi
+        case .Code: return true
+        case .Leaf: if i>0 {return true}
+        case .Data: if handler!=nil {return false}
+        }
+    }
+    return false
+}
+
+crash_vectored :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
+    if crash_is_fault(info.ExceptionRecord.ExceptionCode) && crash_enter() {
+        crash_take(info,true)
+        crash_leave()
+    }
+    return win32.EXCEPTION_CONTINUE_SEARCH
+}
+
+crash_filter :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
+    if crash_enter() {
+        // Windows may get here over what it took for return addresses: then the report is written.
+        if crash_reported!={win32.GetCurrentThreadId(),info.ExceptionRecord.ExceptionAddress,info.ContextRecord.Rsp} {crash_take(info,false)}
+        crash_leave()
+    }
+    return win32.EXCEPTION_EXECUTE_HANDLER
+}
+
+CRASH_OVERFLOW :: 0xC00000FD
+CRASH_THREAD_STACK :: 256*1024
+CRASH_THREAD_WAIT_MS :: 10_000 // a thread that faulted inside the loader never lets another start
+
+// The report of a stack overflow is written by a thread of its own: what is
+// left of the stack holds little more than this call.
+crash_take :: #force_no_inline proc "contextless" (info:^win32.EXCEPTION_POINTERS,vectored:bool) {
+    room:=(^Crash_Room)(win32.VirtualAlloc(nil,size_of(Crash_Room),win32.MEM_COMMIT|win32.MEM_RESERVE,win32.PAGE_READWRITE))
+    if room==nil {
+        if !vectored {crash_report_alone(info)}
+        return
+    }
+    low,high:win32.ULONG_PTR
+    GetCurrentThreadStackLimits(&low,&high)
+    room.info,room.vectored,room.thread=info,vectored,win32.GetCurrentThreadId()
+    room.lo,room.hi=u64(low),u64(high)
+    if info.ExceptionRecord.ExceptionCode!=CRASH_OVERFLOW {
+        crash_write(room)
+        win32.VirtualFree(room,0,win32.MEM_RELEASE)
+        return
+    }
+    // The room stays: past the wait, the thread may still write in it.
+    if worker:=win32.CreateThread(nil,CRASH_THREAD_STACK,crash_write,room,0,nil);worker!=nil {win32.WaitForSingleObject(worker,CRASH_THREAD_WAIT_MS)}
+}
+
+crash_write :: #force_no_inline proc "system" (data:rawptr) -> win32.DWORD {
+    context=runtime.default_context()
+    intrinsics.atomic_store(&crash_thread,win32.GetCurrentThreadId())
+    room:=(^Crash_Room)(data)
+    if !room.vectored || crash_is_lost(room) {
+        crash_reported={room.thread,room.info.ExceptionRecord.ExceptionAddress,room.info.ContextRecord.Rsp}
+        crash_report(room.info,room,&room.ctx.ctx)
+    }
+    return 0
+}
+
+// Without memory for a room: only what the unwind data gives, and no names.
+crash_report_alone :: #force_no_inline proc "contextless" (info:^win32.EXCEPTION_POINTERS) {
+    context=runtime.default_context()
+    ctx:Aligned_Context
+    crash_report(info,nil,&ctx.ctx)
+}
+
+// One thread at a time reports: another that faults waits, so it does not end
+// the process under the report. false: this thread faulted while it reported.
+crash_enter :: proc "contextless" () -> bool {
+    this:=win32.GetCurrentThreadId()
+    for {
+        owner,entered:=intrinsics.atomic_compare_exchange_strong(&crash_thread,0,this)
+        if entered {return true}
+        if owner==this {return false}
+        win32.Sleep(1)
+    }
+}
+crash_leave :: proc "contextless" () {intrinsics.atomic_store(&crash_thread,0)}
 
 crash_flush :: proc "contextless" (o:^Crash_Out) {
     for sink in o.sinks[:o.count] {
@@ -27,8 +175,7 @@ crash_flush :: proc "contextless" (o:^Crash_Out) {
     o.used=0
 }
 
-crash_filter :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
-    context=runtime.default_context()
+crash_report :: proc(info:^win32.EXCEPTION_POINTERS,room:^Crash_Room,ctx:^win32.CONTEXT) {
     o:Crash_Out
     o.sinks[0]=win32.GetStdHandle(win32.STD_ERROR_HANDLE)
     o.count=1
@@ -63,30 +210,27 @@ crash_filter :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
     win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
     // The folders of the modules on the path, as the sampler has them: the PDBs
     // are beside the modules, not where they were linked.
-    // Their path in pages asked of the system, not of the heap, which a crash
-    // may have broken; nor of the stack, which may be the one that overflowed.
-    room:=win32.VirtualAlloc(nil,SYMBOL_PATH_MAX,win32.MEM_COMMIT|win32.MEM_RESERVE,win32.PAGE_READWRITE)
     symbol_path:cstring
-    if room!=nil {symbol_path=symbol_path_write(([^]u8)(room)[:SYMBOL_PATH_MAX])}
+    if room!=nil {symbol_path=symbol_path_write(room.symbol_path[:])}
     symbols:=bool(win32.SymInitialize(process,symbol_path,true))
-    frames:[CRASH_FRAMES]rawptr
-    count:=int(win32.RtlCaptureStackBackTrace(0,CRASH_FRAMES,&frames[0],nil))
-    // The frames from the handler to the fault are not the program's.
-    first:=0
-    for i in 0..<count {
-        if frames[i]==record.ExceptionAddress {
-            first=i
-            break
-        }
+    ctx^=info.ContextRecord^
+    lo,hi:u64
+    if room!=nil {
+        lo,hi=room.lo,room.hi
+    } else {
+        low,high:win32.ULONG_PTR
+        GetCurrentThreadStackLimits(&low,&high)
+        lo,hi=u64(low),u64(high)
     }
-    if first==0 {crash_frame(&o,process,symbols,uintptr(record.ExceptionAddress),false)}
-    for i in first..<count {crash_frame(&o,process,symbols,uintptr(frames[i]),i>first)}
+    unwinder:=crash_code(room) if room!=nil else nil
+    for i in 0..<CRASH_FRAMES {
+        crash_frame(&o,process,symbols,uintptr(ctx.Rip),i>0)
+        if stack_step(ctx,lo,hi,i==0,unwinder)==.End || ctx.Rip==0 {break}
+    }
     if symbols {win32.SymCleanup(process)}
-    if room!=nil {win32.VirtualFree(room,0,win32.MEM_RELEASE)}
     crash_events_report(&o)
     crash_flush(&o)
     if o.count>1 {win32.CloseHandle(o.sinks[1])}
-    return win32.EXCEPTION_EXECUTE_HANDLER
 }
 
 // The events the process noted before the fault, when CRASH_EVENTS_VARIABLE names their file.

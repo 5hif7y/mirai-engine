@@ -17,7 +17,6 @@ import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
-import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 when #config(TERRAIN_GPU,false) {
@@ -84,7 +83,7 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
         core.hierarchy_settle(&hierarchies[current],&w.parents,&w.entities)
         core.transforms_propagate(core.read(&w.transforms),core.ref(&hierarchies[current]),&poses[current],&propagations[current],&jumps,{})
         core.table_settle(&poses[current],&w.entities)
-        testing.expect_value(t,core.count(&w.generated),pass==0?4:8)
+        testing.expect_value(t,core.count(&w.statics),pass==0?4:8)
         // Each terrain builds its own pieces of the shared source.
         testing.expect_value(t,len(resident.sources),pass==0?1:2)
         if pass==4 {
@@ -205,7 +204,8 @@ restored_entity_handles_do_not_turn_authors_into_cached_terrain_chunks :: proc(t
     core.entities_copy(&authors,&w.entities)
     terrain_test_update(&w,&resident,&app)
     if !testing.expect(t,len(resident.owners)==1 && len(w.chunks.values)==4) {return}
-    stale:=resident.owners[0].chunks[0]
+    stale:=w.chunks.entities[0]
+    for e in w.chunks.entities {stale=min(stale,e)}
     epoch:=w.data.epoch
     core.entities_copy(&w.entities,&authors)
     core.table_clear(&w.chunks);core.table_clear(&w.parents);core.table_clear(&w.transforms)
@@ -313,11 +313,11 @@ changing_the_source_retires_only_previous_chunks_before_publishing_the_new_shape
         shown,_:=render.mesh_of(&w.statics,&w.generated,e)
         testing.expect(t,core.alive(&w.entities,e) && !core.has(&w.ids,e) && chunk.owner==owner && parent.entity==owner && host.assets_mesh_generated(&assets,shown.mesh))
     }
-    built,structure,version,loads,markers_version:=resident.stats.built,assets.structure,w.generated.version,w.data.stats.loads,w.terrains.version
+    built,structure,version,loads,markers_version:=resident.stats.built,assets.structure,w.statics.version,w.data.stats.loads,w.terrains.version
     for _ in 0..<10 {terrain_test_update(&w,&resident,&app)}
     testing.expect_value(t,resident.stats.built,built)
     testing.expect_value(t,assets.structure,structure)
-    testing.expect_value(t,w.generated.version,version)
+    testing.expect_value(t,w.statics.version,version)
     testing.expect_value(t,w.data.stats.loads,loads)
     testing.expect_value(t,w.terrains.version,markers_version)
     testing.expect(t,len(w.chunks.values)==(preloaded?6:2) && len(w.colliders.values)==(preloaded?6:2),"stable updates keep the replacement source and its colliders")
@@ -437,14 +437,14 @@ a_brush_reads_the_scale_of_its_terrain_across_and_up :: proc(t:^testing.T) {
     testing.expect(t,abs(real(box.rotation*turned.rotation)-1)<1e-5)
 }
 
-terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={playing=true},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
+terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
     // A tick, and those that take what its jobs built: a rebuilt chunk shows in the tick after it changed,
     // and what no simulation source needs at once comes from jobs over the ticks after.
     // Advance ground turns without moving bodies while reads finish.
     terrain_test_tick(w,resident,app,time,view,settings,locals)
     for k in 0..<8+512 {
         reading:=!grounds_settled(w,resident)
-        idle:=!work_busy(&w.data,nil) && !resident.cut
+        idle:=!work_busy(&w.data) && !resident.cut
         for &source in resident.sources {
             if len(source.pending)>0 {idle=false}
             for chunk in source.chunks {if chunk.resident && !chunk.shown {idle=false}}
@@ -496,8 +496,6 @@ terrain_test_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^
 
 // The physics that follows terrain_update in a tick.
 terrain_test_physics :: proc(w:^Terrain_Test_World,app:^host.App,time:core.Time={}) {
-    // The trees of the meshes the tick before asked for, built in jobs, are there for this one.
-    if m:=&w.collision_meshes;m.js!=nil && jobs.pending(&m.counter) {jobs.wait(m.js,jobs.OWNER,&m.counter)}
     phys.physics_step(&w.state,core.ref(&w.settings),&w.requests,&w.events,&w.collision_meshes,app,time,
         core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),&w.moves,&w.joints,
         core.read(&w.statics),core.read(&w.parents),core.read(&w.names),&w.transforms,&w.bodies,core.read(&w.replicas),&w.character_states,&w.joint_states,{},nil,{},{},nil,nil,&w.problems,{},{},{},{},{},{},{},{},{},{},nil,core.read(&w.collider_fields),nil,nil,{})
@@ -520,7 +518,7 @@ terrain_first_tick_matches_replay_before_a_source_loads :: proc(t:^testing.T) {
             settings,time={playing=true,resimulating=i==1,dt=1.0/60})
         testing.expect(t,w.data.ready && cap(w.data.entries)>=3 && w.data.settings.samples>0)
         testing.expect_value(t,w.data.settings.resident_distance,settings.resident_distance)
-        if i==1 {testing.expect_value(t,resident.pass,before)}
+        testing.expect_value(t,resident.pass,before+1)
     }
     testing.expect_value(t,worlds[1].data.settings,worlds[0].data.settings)
     testing.expect_value(t,worlds[1].data.registry,worlds[0].data.registry)
@@ -615,7 +613,7 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
     if !testing.expect(t,len(edit.sources)==1 && len(w.chunks.values)>0) {return}
     edited:=make([]base.Asset_Id,len(edit.sources[0].chunks));defer delete(edited)
     for chunk,i in edit.sources[0].chunks {edited[i]=chunk.mesh}
-    meshes,shown,built:=assets.stats.generated,len(w.chunks.values),edit.stats.built
+    meshes,built:=assets.stats.generated,edit.stats.built
     at:=kind==.Heightfield?[3]int{8,0,8}:[3]int{8,8,8}
     point:=source_point(&w.data.entries[0].source,at)
     before:=source_value(&w.data.entries[0].source,at) or_else 0
@@ -626,7 +624,10 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         terrain_test_update(played,&play,&app,tick)
         testing.expectf(t,play.stats.built==0,"%v, Play %d: built %d pieces again",kind,round,play.stats.built)
         testing.expect_value(t,assets.stats.generated,meshes)
-        testing.expect_value(t,len(played.chunks.values),shown)
+        testing.expect_value(t,len(played.chunks.values),0)
+        visual:Terrain_Visual
+        defer terrain_visual_free(&visual)
+        for _ in 0..<3 {testing.expect(t,test_visual(&visual,played,&app))}
         if !testing.expect(t,len(play.sources)==1 && len(play.sources[0].chunks)==len(edited)) {return}
         for chunk,i in play.sources[0].chunks {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
         hit,ok:=phys.raycast({&played.state},{point.x+0.25,40,point.z+0.25},{0,-1,0})
@@ -637,15 +638,17 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         terrain_test_update(played,&play,&app,tick)
         testing.expect(t,(source_value(&played.data.entries[0].source,at) or_else 0)!=before)
         testing.expect_value(t,source_value(&w.data.entries[0].source,at) or_else 0,before)
+        for _ in 0..<3 {testing.expect(t,test_visual(&visual,played,&app))}
         own:=0
-        for chunk,i in play.sources[0].chunks {if chunk.mesh!=edited[i] {own+=1}}
-        testing.expectf(t,own>0 && play.stats.built>0,"%v: the dig builds pieces of Play (%d)",kind,own)
+        for chunk,i in visual.resident.sources[0].chunks {if chunk.mesh!=edited[i] {own+=1}}
+        testing.expectf(t,own>0 && visual.resident.stats.built>0 && play.stats.built==0,"%v: the dig builds pieces of Play (%d)",kind,own)
         for chunk,i in edit.sources[0].chunks {
             testing.expect(t,chunk.mesh==edited[i] && (edited[i]=={} || host.assets_mesh_generated(&assets,edited[i])),"the edited World keeps its meshes")
         }
         terrain_test_update(w,&edit,&app)
         testing.expect_value(t,edit.stats.built,built)
         // Stop: what Play alone built goes, what it shared stays.
+        terrain_visual_free(&visual)
         terrain_resident_free(&play)
         testing.expect_value(t,assets.stats.generated,meshes)
         for mesh in edited {testing.expect(t,mesh=={} || host.assets_mesh_generated(&assets,mesh))}
@@ -704,11 +707,11 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     _,loaded:=source_load(&disk,path,&types);testing.expect(t,loaded)
     testing.expect_value(t,source_value(&disk,{2,0,2}) or_else 0,f32(0))
     calls,temps:=allocator.requests,temporary.requests
-    version,structure,built:=w.generated.version,assets.structure,resident.stats.built
+    version,structure,built:=w.statics.version,assets.structure,resident.stats.built
     for _ in 0..<10 {terrain_test_update(w,&resident,&app)}
     stable_calls,stable_temps:=allocator.requests,temporary.requests
     testing.expect_value(t,stable_calls,calls);testing.expect_value(t,stable_temps,temps)
-    testing.expect_value(t,w.generated.version,version);testing.expect_value(t,assets.structure,structure)
+    testing.expect_value(t,w.statics.version,version);testing.expect_value(t,assets.structure,structure)
     testing.expect_value(t,resident.stats.built,built);testing.expect_value(t,w.data.stats.loads,u64(1))
     copy_world:=&worlds[1]
     test_world_copy(&copy_world.w,&w.w)
@@ -731,7 +734,7 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     request_save(&copy_world.terrain_requests,owner)
     terrain_test_tick(copy_world,&resident,&app,{playing=true,resimulating=true})
     testing.expect_value(t,source_value(&copy_world.data.entries[0].source,{2,0,2}) or_else 0,f32(2))
-    testing.expect_value(t,resident.pass,pass)
+    testing.expect_value(t,resident.pass,pass+1)
     testing.expect_value(t,copy_world.data.stats.saves,u64(1))
     testing.expect_value(t,len(copy_world.terrain_requests.saves.items),0)
     testing.expect_value(t,w.problems.count+copy_world.problems.count,0)
@@ -776,7 +779,7 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
     for e,i in resident.owners[0].chunks {testing.expect_value(t,e,identities[i])}
     testing.expect_value(t,len(w.digs.items),0)
     dig(&w.terrain_requests,{kind=.Carve,center={0,0,0},radius=30,amount=1},owner)
-    terrain_test_update(&w,&resident,&app)
+    terrain_test_update(&w,&resident,&app,{playing=true})
     // What it took is published once: the box of the source and what Add gave it.
     testing.expect_value(t,len(w.digs.items),1)
     if len(w.digs.items)==1 {
@@ -786,10 +789,9 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
         testing.expectf(t,abs(dig.center.x)<0.2 && abs(dig.center.z)<0.2 && dig.center.y<-2 && dig.center.y>-4,"%v",dig.center)
     }
     _,ok=phys.raycast({&w.state},{0,8,0},{0,-1,0});testing.expect(t,!ok)
-    testing.expect_value(t,len(w.chunks.values),8)
+    testing.expect_value(t,len(w.chunks.values),0)
     testing.expect_value(t,len(w.colliders.values),0)
     testing.expect_value(t,len(w.statics.values),0)
-    testing.expect_value(t,resident.stats.meshes,u32(0))
     testing.expect_value(t,w.problems.count,0)
 }
 

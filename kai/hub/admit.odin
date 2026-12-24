@@ -10,18 +10,18 @@ import "mirai:kai"
 import "mirai:kai/authority"
 
 // Who a connection is to the server and what it is told: the slot each holds,
-// the role and the tokens of its device in an org, and the events a watcher
+// the role and the tokens of its device in a team, and the events a watcher
 // is sent.
 
 @(private)
 Slot :: struct {
     open,proved:bool,
-    guest:bool,        // once proved: its device is a member of no org (Caller.guest)
+    guest:bool,        // once proved: its device is a member of no team (Caller.guest)
     address:net.Address,
     socket:net.TCP_Socket,
     c:^kai.Conn,       // once proved
     watching:bool,
-    watch_org:kai.Org_Id,
+    watch_team:kai.Team_Id,
     watch_id:u32,
     outbox:^Outbox,    // a watcher's events, which its own thread sends
     holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
@@ -45,39 +45,39 @@ Outbox :: struct {
     thread:^thread.Thread,
 }
 
-// What the session's device is in an org, and in one repository of it.
+// What the session's device is in a team, and in one repository of it.
 @(private)
 Standing :: struct {
-    org:kai.Org_Id,
+    team:kai.Team_Id,
     repo:kai.Repo_Id,   // the repository it was asked of; zero: none
     read:time.Tick,
     member:bool,
-    role:kai.Role,      // in the org; None for who is no member
-    listed:bool,        // the org lists repo
-    repo_role:kai.Role, // in repo: authority.org_repo_role
+    role:kai.Role,      // in the team; None for who is no member
+    listed:bool,        // the team lists repo
+    repo_role:kai.Role, // in repo: authority.team_repo_role
 }
 
-// The standing of the session's device in org, and in repo when it names
+// The standing of the session's device in team, and in repo when it names
 // one, read again every ROLE_SECONDS with the scopes of the tokens it uses
 // there: a member removed, a role changed or a token dropped or past its time
-// holds no longer than that. found false when the org does not read.
+// holds no longer than that. found false when the team does not read.
 @(private)
-session_standing :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id={}) -> (x:Standing,found:bool) {
+session_standing :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id={}) -> (x:Standing,found:bool) {
     x=se.standing
-    if x.org==org && x.read!={} && time.tick_since(x.read)<ROLE_SECONDS*time.Second && (repo=={} || repo==x.repo) {return x,true}
-    o,e:=authority.org_read(se.sv.backing,org)
+    if x.team==team && x.read!={} && time.tick_since(x.read)<ROLE_SECONDS*time.Second && (repo=={} || repo==x.repo) {return x,true}
+    o,e:=authority.team_read(se.sv.backing,team)
     if e!=.None {return {},false}
-    x={org=org,repo=repo,read=time.tick_now()}
-    x.role,x.member=authority.org_role(&o,se.key)
+    x={team=team,repo=repo,read=time.tick_now()}
+    x.role,x.member=authority.team_role(&o,se.key)
     if x.member {caller_admit(se,true)}
     if repo!={} {
-        _,x.listed=authority.org_repo(&o,repo)
-        x.repo_role=authority.org_repo_role(&o,repo,se.key)
+        _,x.listed=authority.team_repo(&o,repo)
+        x.repo_role=authority.team_repo_role(&o,repo,se.key)
     }
     se.standing=x
     now:=time.now()._nsec
     for &t in se.tokens {
-        if t.org!=org || t.scopes=={} {continue}
+        if t.team!=team || t.scopes=={} {continue}
         t.scopes=token_scopes(&o,t.secret,now)
         if t.scopes=={} {crypto.zero_explicit(&t,size_of(t))}
     }
@@ -86,18 +86,18 @@ session_standing :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id={}) -> (x:St
 
 // The scopes the token of secret gives in o now.
 @(private)
-token_scopes :: proc(o:^authority.Org,secret:[32]u8,now:i64) -> (scopes:authority.Scopes) {
+token_scopes :: proc(o:^authority.Team,secret:[32]u8,now:i64) -> (scopes:authority.Scopes) {
     for scope in authority.Scope {
-        if authority.org_token_allows(o,secret,scope,now) {scopes+={scope}}
+        if authority.team_token_allows(o,secret,scope,now) {scopes+={scope}}
     }
     return
 }
 
 @(private)
-session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
-    if _,found:=session_standing(se,org);!found {return false}
+session_scope :: proc(se:^Caller,team:kai.Team_Id,scope:authority.Scope) -> bool {
+    if _,found:=session_standing(se,team);!found {return false}
     for t in se.tokens {
-        if t.org==org && scope in t.scopes {return true}
+        if t.team==team && scope in t.scopes {return true}
     }
     return false
 }
@@ -105,14 +105,14 @@ session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
 // --- Events ---
 
 // Puts an event for the watcher of slot x in its outbox: the event's kind,
-// its org, then parts. Under the server's lock. A watcher whose outbox is
+// its team, then parts. Under the server's lock. A watcher whose outbox is
 // full reads none of what it was sent and is let go. False when it took
 // nothing.
 @(private)
-event_put :: proc(x:^Slot,org:kai.Org_Id,kind:kai.Event_Kind,parts:..[]u8) -> bool {
+event_put :: proc(x:^Slot,team:kai.Team_Id,kind:kai.Event_Kind,parts:..[]u8) -> bool {
     ob:=x.outbox
     if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
-    n:=4+1+size_of(kai.Org_Id)
+    n:=4+1+size_of(kai.Team_Id)
     for p in parts {n+=len(p)}
     // Loss is normal for the inner transport. Keep room for control events.
     if kind==.Session_Data && ob.used+2+n>OUTBOX_BYTES/2 {return false}
@@ -126,9 +126,9 @@ event_put :: proc(x:^Slot,org:kai.Org_Id,kind:kai.Event_Kind,parts:..[]u8) -> bo
     id:=transmute([4]u8)u32le(x.watch_id)
     copy(b[2:],id[:])
     b[6]=u8(kind)
-    o:=org
+    o:=team
     copy(b[7:],o[:])
-    at:=7+size_of(kai.Org_Id)
+    at:=7+size_of(kai.Team_Id)
     for p in parts {
         copy(b[at:],p)
         at+=len(p)
@@ -172,15 +172,15 @@ watch_end :: proc(se:^Caller) {
     sync.mutex_lock(&sv.lock)
     x:=&sv.slots[se.slot]
     // A watcher let go with a full outbox stopped watching already: it is gone all the same.
-    org:=x.watch_org
+    team:=x.watch_team
     ddc_peers_drop(sv,se.slot)
     relay_forget(sv,x)
     x.watching,x.outbox=false,nil
-    last:=org!={} && watchers_of(sv,org,se.key)==0
+    last:=team!={} && watchers_of(sv,team,se.key)==0
     ob.ended=true
     sync.cond_signal(&ob.ready)
     sync.mutex_unlock(&sv.lock)
-    if last {presence_moved(sv,org,se.key)}
+    if last {presence_moved(sv,team,se.key)}
     // A send to a watcher that reads nothing waits no longer.
     kai.conn_close(se.c)
     thread.join(ob.thread)
@@ -189,32 +189,32 @@ watch_end :: proc(se:^Caller) {
     se.outbox=nil
 }
 
-// Tells the connections that watch org that something of it moved: those of
-// its members now that the org did, and of them those that read repo that its
+// Tells the connections that watch team that something of it moved: those of
+// its members now that the team did, and of them those that read repo that its
 // refs did. Who was removed since it began to watch is told nothing more.
 @(private)
-server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
-    o,e:=authority.org_read(sv.backing,org)
-    if e!=.None && kind!=.Org {return}
+server_event :: proc(sv:^Server,team:kai.Team_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
+    o,e:=authority.team_read(sv.backing,team)
+    if e!=.None && kind!=.Team {return}
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
-    if kind==.Org {ddc_prune(sv,org,&o)}
+    if kind==.Team {ddc_prune(sv,team,&o)}
     r:=repo
     for &x in sv.slots {
-        if x.c==nil || x.watch_org!=org {continue}
-        if kind==.Org && x.live.route.host!=nil && (e!=.None || !relay_allowed(&o,&x)) {x.live.route={}}
+        if x.c==nil || x.watch_team!=team {continue}
+        if kind==.Team && x.live.route.host!=nil && (e!=.None || !relay_allowed(&o,&x)) {x.live.route={}}
         if e!=.None {continue}
-        if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
-        if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
-        if kind==.Sessions && !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
-        event_put(&x,org,kind,kind==.Refs || kind==.Sessions?r[:]:nil)
+        if _,member:=authority.team_role(&o,x.c.peer);!member {continue}
+        if kind==.Refs && authority.team_repo_role(&o,repo,x.c.peer)<.Reader {continue}
+        if kind==.Sessions && !authority.team_repo_peer(&o,repo,x.c.peer) {continue}
+        event_put(&x,team,kind,kind==.Refs || kind==.Sessions?r[:]:nil)
     }
 }
 
 // Serves a request of a session about itself: a token it bears, what it
 // watches and what it sends another member.
 @(private)
-request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
+request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool {
     sv:=se.sv
     b:=sv.backing
     now:=time.now()._nsec
@@ -223,22 +223,22 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         secret:=kai.read_value(r,[32]u8)
         if !whole(r) {return false}
         scopes:authority.Scopes
-        if o,e:=authority.org_read(b,org);e==.None {scopes=token_scopes(&o,secret,now)}
-        if scopes=={} {return refuse(se,id,.Expired,"the server knows no such token of that org, or it is past its time: ask an admin for a new one")}
+        if o,e:=authority.team_read(b,team);e==.None {scopes=token_scopes(&o,secret,now)}
+        if scopes=={} {return refuse(se,id,.Expired,"the server knows no such token of that team, or it is past its time: ask an admin for a new one")}
         place:=-1
         for t,k in se.tokens {
-            if t.org==org && t.secret==secret {place=k}
+            if t.team==team && t.secret==secret {place=k}
             if place<0 && t.scopes=={} {place=k}
         }
         if place<0 {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
-        se.tokens[place]={org,secret,scopes}
+        se.tokens[place]={team,secret,scopes}
         caller_admit(se,false)
         return answer(se,id,{transmute(u8)scopes})
     case .Note:
         to:=kai.read_value(r,kai.Key)
         if r.short || len(r.data)-r.at>kai.NOTE_MAX {return false}
         bytes:=r.data[r.at:]
-        o,e:=authority.org_read(b,org)
+        o,e:=authority.team_read(b,team)
         if e!=.None {return settle(se,id,e)}
         // Between two that know each other: a member of role None knows
         // only those it works with in a repository (member_knows).
@@ -247,15 +247,15 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         delivered:u8
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
-            if x.watch_org!=org || x.c==nil || x.c.peer!=to {continue}
-            if event_put(&x,org,.Note,from[:],bytes) && delivered<255 {delivered+=1}
+            if x.watch_team!=team || x.c==nil || x.c.peer!=to {continue}
+            if event_put(&x,team,.Note,from[:],bytes) && delivered<255 {delivered+=1}
         }
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{delivered})
     case .Watch:
         se.standing={}
         if !whole(r) {return false}
-        if x,_:=session_standing(se,org);!x.member {return settle(se,id,.Unauthorized)}
+        if x,_:=session_standing(se,team);!x.member {return settle(se,id,.Unauthorized)}
         if se.outbox==nil {
             ob,oe:=new(Outbox)
             if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
@@ -269,19 +269,19 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        ended_org,ended:=x.watch_org,x.live.repo
+        ended_team,ended:=x.watch_team,x.live.repo
         relay_forget(sv,x)
-        left:=x.watching && ended_org!=org?ended_org:{}
-        first:=x.watching && ended_org==org?false:watchers_of(sv,org,se.key)==0
+        left:=x.watching && ended_team!=team?ended_team:{}
+        first:=x.watching && ended_team==team?false:watchers_of(sv,team,se.key)==0
         ddc_peers_drop(sv,se.slot)
-        x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
-        // What it held and hosted of the org it watched before is not said of this one.
+        x.watching,x.watch_team,x.watch_id,x.outbox=true,team,id,se.outbox
+        // What it held and hosted of the team it watched before is not said of this one.
         x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}
         last:=left!={} && watchers_of(sv,left,se.key)==0
         sync.mutex_unlock(&sv.lock)
-        live_ended(sv,ended_org,ended)
+        live_ended(sv,ended_team,ended)
         if last {presence_moved(sv,left,se.key)}
-        if first {presence_moved(sv,org,se.key)}
+        if first {presence_moved(sv,team,se.key)}
         return answer(se,id)
     }
     return false

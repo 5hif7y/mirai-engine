@@ -161,7 +161,8 @@ wheel_speed_steer_limit :: proc "contextless" (max_steer,max_lateral_accel,wheel
 wheel_ackermann_steer :: proc "contextless" (center_steer,wheelbase,mount_x:f32) -> f32 {
     abs_steer:=abs(center_steer)
     if abs_steer<1e-5 || !(wheelbase>1e-4) || abs(mount_x)<1e-5 {return center_steer}
-    tan_steer:=math.tan(min(abs_steer,0.49*math.PI))
+    sine,cosine:=mm.sincos_det(min(abs_steer,0.49*math.PI))
+    tan_steer:=sine/cosine
     if tan_steer<1e-5 {return center_steer}
     sign:f32=center_steer>=0?1:-1
     turn_radius:=wheelbase/tan_steer
@@ -330,7 +331,7 @@ wheeled_vehicles_simulate :: proc(
         }
         req_handbrake:=clamp(asked.rise,0,1)
         closed:f32=1
-        if vehicle.smoothing>0 {closed=1-math.exp(-math.LN2*dt/vehicle.smoothing)}
+        if vehicle.smoothing>0 {closed=1-mm.exp_det(-math.LN2*dt/vehicle.smoothing)}
         next:=st.state
         next.throttle+=(req_throttle-next.throttle)*closed
         next.brake+=(req_brake-next.brake)*closed
@@ -535,7 +536,7 @@ wheel_query_ground :: proc(
     wheel:Wheel,
     max_ground_angle:f32,
 ) -> (hit:phys.Hit,ok:bool) {
-    min_cos:=max(math.cos(clamp(max_ground_angle,0,0.49*math.PI)),WHEEL_MIN_COSINE)
+    min_cos:=max(mm.cos_det(clamp(max_ground_angle,0,0.49*math.PI)),WHEEL_MIN_COSINE)
     lift:=max(wheel.radius*0.5,0.05)
     reach:=lift+wheel.max_length+WHEEL_QUERY_MARGIN
     origin:=mount_world+up*lift

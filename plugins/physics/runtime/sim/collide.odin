@@ -1,6 +1,7 @@
 package mirai_physics
 
 import cmath "core:math"
+import math "mirai:std/math"
 
 LINEAR_SLOP :: 0.005
 MANIFOLD_MAX_POINTS :: 4
@@ -744,7 +745,8 @@ convex_face :: proc "contextless" (c:^Convex,direction:Vec3,out:^[CLIP_MAX]Vec3)
             center:=normal*(h+radius)
             for k in 0..<CYLINDER_CAP_POINTS {
                 angle:=2*PI*f32(k)/CYLINDER_CAP_POINTS
-                out[k]=center+(u*cmath.cos(angle)+v*cmath.sin(angle))*r
+                s,c:=math.sincos_det(angle)
+                out[k]=center+(u*c+v*s)*r
             }
             return CYLINDER_CAP_POINTS,normal
         }

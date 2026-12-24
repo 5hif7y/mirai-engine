@@ -191,6 +191,14 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
   22.6 µs a voice each 10 ms (64 voices: 1.94 ms against 0.49 ms). Still, 64 voices add 0.78 ms. The
   plugin gives them to the 8 nearest sources at most.
 
+## A sound that dies faster
+
+`Voice_Desc.fall` (`audio.play`'s `fall`) takes a voice down by that many dB over the length of its
+sound, evenly in dB, besides what the sound does. A sound written as a damped sine that ends D dB
+down rings with its damping times 1 + fall/D, at any pitch; below 0 it dies slower (`FALL_MIN`). The
+`water` plugin gives each liquid's bubbles their own damping this way from three banks. Such a voice
+is mixed apart, as one with reflections is.
+
 ## Formants of a voice
 
 `formants.odin`: a voice whose vocal tract another gas fills keeps its pitch and moves its formants
@@ -267,7 +275,7 @@ direct, binaural and panning effects translate Steam Audio's.
   the 10 % of Ainslie & McColm 1998 (JASA 103:1671, eqs. 1-3). `WATER_ABSORPTION` is that of
   `WATER_FRESH` (20 °C, no salt): 6.5e-6 Np/m at 16 kHz.
 - **Other media** give theirs in `phys.Fluid_Properties.sound_absorption`
-  (the fluid media plugin): CO₂ takes 6.3 Np/m at 16 kHz. At the
+  ([fluid media](../../mirai-world/references/fluid-media.md)): CO₂ takes 6.3 Np/m at 16 kHz. At the
   bottom of the gallery's CO₂ pit, 2.3 m from its speaker, the high band is 21.0 dB under the low
   with `Steam_Audio` and 62.4 dB with `Deep`, where the gas would take 129 dB.
 - **Across the surface of a fluid** (`crossing.odin`): a listener hears a source in another fluid

@@ -38,6 +38,7 @@ Voice_Start :: struct {
     listener:u8,
     lowpass:f32, // Hz; 0: none
     formants:f32, // the scale of its formants (formants.odin); 0: as recorded
+    fall:f32, // nepers it falls in each frame of its source (Voice_Desc.fall)
 }
 Voice_Phase :: enum u8 {Free,Playing,Paused}
 Mix_Voice :: struct {
@@ -88,6 +89,7 @@ Mix_Voice :: struct {
     formant_slot:u8, // 1 + its slot of mixer.formant_slots; 0: none
     formant_tried:bool,
     filter:Biquad_Fade, // its low-pass
+    fallen:f32, // nepers it has fallen by its fall
     next:Voice_Start,has_next:bool,
 }
 
@@ -105,6 +107,7 @@ voice_begin :: proc "contextless" (m:^Mixer,v:^Mix_Voice,start:Voice_Start) {
     v.reverb_now=-1 // its first chunk sends at once what it sends (voice_post), not ramped from a guess
     v.send_scale=1
     v.filter.now,v.filter.on=biquad_of({kind=.Lowpass,frequency=start.lowpass},f32(m.sample_rate))
+    v.fallen=start.fall*f32(start.offset)
     if start.spatial && start.attenuation.delay {
         // DirectSimulator::calcDelay, applied once to where the voice starts.
         l:=listener_of(m,start.listener)
@@ -287,7 +290,9 @@ voice_mix_chunk :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
     reflecting:=v.spatial && (v.tap_count>0 || m.images[index].count>0 && m.images[index].generation==v.generation)
     // So is one whose formants move.
     shifting:=formant_take(m,v)
-    unity:=reflecting || shifting
+    // And one that falls: its fall is the sound's own, before all the rest.
+    falling:=v.fall!=0
+    unity:=reflecting || shifting || falling
     apart:=placed || sent || filtered || unity
     if apart {
         out=raw_data(m.voice_scratch)
@@ -306,6 +311,7 @@ voice_mix_chunk :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
         alive,_=segments_mix(v,v.source.samples,u64(v.source.frames),v.loop,false,false,out,offset,n,max(step,1),gains,span)
     }
     if unity {
+        if falling {fall_run(out,offset,n,&v.fallen,v.fall*f32(f64(step)/f64(ONE)))}
         // Its tract, then its own low-pass, so its reflections are as it is; linear, so before its gains as after.
         if shifting {formant_run(m,v,out,offset,n)}
         if filtered {biquad_fade_run(&v.filter,out,offset,n)}
@@ -348,6 +354,18 @@ voice_mix_chunk :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
     }
     if ended {voice_end(m,index);return}
     if v.pausing {v.pausing=false;v.phase=.Paused}
+}
+
+// Takes stereo frames [from,to) of out down as a voice falls: from fallen nepers, rate more in each frame.
+@(private)
+fall_run :: proc "contextless" (out:[^]f32,from,to:int,fallen:^f32,rate:f32) #no_bounds_check {
+    level,down:=math.exp(-fallen^),math.exp(-rate)
+    for k in from..<to {
+        out[k*2]*=level
+        out[k*2+1]*=level
+        level*=down
+    }
+    fallen^+=rate*f32(to-from)
 }
 
 // Adds the silent block of a voice that went silent, which completes its last one.

@@ -7,16 +7,16 @@ import "core:strings"
 import "core:unicode/utf8"
 import "mirai:store"
 
-// A change: one revision of a tree with its parents, who wrote it and why.
-// Its Change_Id stays across rewrites and its address is its revision. The
-// signature covers every byte before it; it is checked when a change comes
-// from a peer (change_verify), never on a local read. Predecessors are not
+// A commit: one revision of a tree with its parents, who wrote it and why.
+// Its Commit_Id stays across rewrites and its address is its revision. The
+// signature covers every byte before it; it is checked when a commit comes
+// from a peer (commit_verify), never on a local read. Predecessors are not
 // recorded here but in the operation that rewrote it.
 
-Change_Head :: struct #packed {
+Commit_Head :: struct #packed {
     magic:u32,
     reserved:u16,
-    id:Change_Id,
+    id:Commit_Id,
     tree:store.Hash, // the root folder
     author:Key,      // the device or user that signs
     created:i64,     // ns, kept across rewrites
@@ -28,8 +28,8 @@ Change_Head :: struct #packed {
     description:u32, // UTF-8 bytes
 } // + [parents]Revision, [coauthors]Key, [attachments]Attachment ascending, description, Signature
 
-Change :: struct {
-    id:Change_Id,
+Commit :: struct {
+    id:Commit_Id,
     tree:store.Hash,
     author:Key,
     created,written:i64,
@@ -41,7 +41,7 @@ Change :: struct {
 }
 
 // The bytes of c, signed by identity, which must be its author.
-change_encode :: proc(c:^Change,identity:^Identity,allocator:=context.allocator) -> (bytes:[]u8,error:Error) {
+commit_encode :: proc(c:^Commit,identity:^Identity,allocator:=context.allocator) -> (bytes:[]u8,error:Error) {
     if len(c.parents)>PARENTS_MAX || len(c.coauthors)>COAUTHORS_MAX || len(c.attachments)>ATTACHMENTS_MAX || len(c.description)>DESCRIPTION_MAX {return nil,.Too_Large}
     if !utf8.valid_string(c.description) || identity.key!=c.author || c.tree=={} {return nil,.Invalid_Argument}
     for p,i in c.parents {
@@ -50,7 +50,7 @@ change_encode :: proc(c:^Change,identity:^Identity,allocator:=context.allocator)
     }
     if !attachments_valid(c.attachments) {return nil,.Invalid_Argument}
     w:=writer_make(allocator)
-    write_value(&w,Change_Head{
+    write_value(&w,Commit_Head{
         magic=KAI_MAGIC,id=c.id,tree=c.tree,author=c.author,created=c.created,written=c.written,
         parents=u8(len(c.parents)),coauthors=u8(len(c.coauthors)),attachments=u8(len(c.attachments)),description=u32(len(c.description)),
     })
@@ -71,13 +71,13 @@ change_encode :: proc(c:^Change,identity:^Identity,allocator:=context.allocator)
     return w.data[:],.None
 }
 
-// The change of bytes, checked; its slices point into bytes.
-change_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (c:Change,error:Error) {
+// The commit of bytes, checked; its slices point into bytes.
+commit_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (c:Commit,error:Error) {
     r:=Reader{data=bytes}
-    head:=read_value(&r,Change_Head)
+    head:=read_value(&r,Commit_Head)
     if r.short || head.magic!=KAI_MAGIC || head.reserved!=0 || head.reserved2!=0 {return {},.Corrupt}
     if head.tree=={} || head.coauthors>COAUTHORS_MAX || head.attachments>ATTACHMENTS_MAX || head.description>DESCRIPTION_MAX {return {},.Corrupt}
-    size:=size_of(Change_Head)+int(head.parents)*size_of(Revision)+int(head.coauthors)*size_of(Key)+int(head.attachments)*size_of(Attachment)+int(head.description)+size_of(Signature)
+    size:=size_of(Commit_Head)+int(head.parents)*size_of(Revision)+int(head.coauthors)*size_of(Key)+int(head.attachments)*size_of(Attachment)+int(head.description)+size_of(Signature)
     if len(bytes)!=size {return {},.Corrupt}
     c.id,c.tree,c.author,c.created,c.written=head.id,head.tree,head.author,head.created,head.written
     e1,e2,e3:runtime.Allocator_Error
@@ -104,7 +104,7 @@ change_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (c:Change,erro
     return c,.None
 }
 
-// Whether a change's attachments are well formed: each of a type and an
+// Whether a commit's attachments are well formed: each of a type and an
 // object, strictly ascending by type then object, so one list has one form.
 attachments_valid :: proc(list:[]Attachment) -> bool {
     for a,i in list {
@@ -143,23 +143,23 @@ attachment_add :: proc(list:^[dynamic]Attachment,a:Attachment) -> (added:bool,er
     return true,.None
 }
 
-// Whether the signature of the bytes of a change is its author's.
-change_verify :: proc(bytes:[]u8) -> bool {
-    if len(bytes)<size_of(Change_Head)+size_of(Signature) {return false}
-    head:=(^Change_Head)(raw_data(bytes))^
+// Whether the signature of the bytes of a commit is its author's.
+commit_verify :: proc(bytes:[]u8) -> bool {
+    if len(bytes)<size_of(Commit_Head)+size_of(Signature) {return false}
+    head:=(^Commit_Head)(raw_data(bytes))^
     signature:Signature
     mem.copy_non_overlapping(&signature,&bytes[len(bytes)-size_of(Signature)],size_of(Signature))
     return signature_valid(head.author,bytes[:len(bytes)-size_of(Signature)],signature)
 }
 
 // Puts c signed by identity, uncommitted: its revision.
-change_put :: proc(s:^store.Store,c:^Change,identity:^Identity) -> (revision:Revision,error:Error) {
-    bytes:=change_encode(c,identity,context.temp_allocator) or_return
-    return object_put(s,.Change,bytes)
+commit_put :: proc(s:^store.Store,c:^Commit,identity:^Identity) -> (revision:Revision,error:Error) {
+    bytes:=commit_encode(c,identity,context.temp_allocator) or_return
+    return object_put(s,.Commit,bytes)
 }
 
-// The change at revision, its slices in allocator.
-change_get :: proc(s:^store.Store,revision:Revision,allocator:=context.allocator) -> (c:Change,error:Error) {
-    bytes:=object_get(s,revision,.Change,allocator) or_return
-    return change_decode(bytes,allocator)
+// The commit at revision, its slices in allocator.
+commit_get :: proc(s:^store.Store,revision:Revision,allocator:=context.allocator) -> (c:Commit,error:Error) {
+    bytes:=object_get(s,revision,.Commit,allocator) or_return
+    return commit_decode(bytes,allocator)
 }

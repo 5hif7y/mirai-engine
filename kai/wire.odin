@@ -6,7 +6,6 @@ import "core:net"
 import "core:slice"
 import "core:sync"
 import "core:time"
-import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:store"
 
@@ -23,10 +22,11 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0020\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0023\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
+MSG_EXTENSION :: 0xc0 // the first of the kinds of what a program adds to its server (hub.Extension); its own are under it
 
 // The kinds of messages, each a byte and its body.
 Msg :: enum u8 {
@@ -38,71 +38,64 @@ Msg :: enum u8 {
     // id, after the Chunks and Lack of a Graph or a Get, which carry it too.
     Ok,            // id, then what the request answers
     Fail,          // id, code u8 (Refusal), then why as text
-    Org_Plan_Get,  // org -> Plan_Info
-    Org_Plan_Set,  // org, plan u8, operator secret [32]u8
-    Org_Create,    // org, name, person, device, operator secret [32]u8
-    Org_Read,      // org -> the org's document as its reader may see it
-    Member_Set,    // org, key, role u8, person, device
-    Member_Remove, // org, key
-    Repo_Set,      // org, repo, access u8, min_role u8, name, count u16 x (key, role u8): the repository as authority.Repo says it
-    Repo_Remove,   // org, repo -> Ok
-    Invite_Make,   // org, role u8, seconds u32, person -> secret [32]u8
-    Invite_Redeem, // org, secret, person, device -> role u8
-    Invite_Drop,   // org, hash
-    Token_Make,    // org, scopes u8, seconds u32, label -> secret [32]u8
-    Token_Use,     // org, secret -> scopes u8
-    Token_Drop,    // org, hash
-    Refs_Read,     // org, repo -> the repository's refs document: its bookmarks, heads and holds
-    Graph,         // org, repo, want, count u16 x have -> Chunks of every change and folder want reaches that no have does
-    Missing,       // org, repo, count u16 x address -> room u64, count u16 x address: the bytes the org's quota leaves to write there, and those the repository's store lacks; a zero repo (CACHE) names the org's cache, here and in Put, Put_End and Get
-    Put,           // org, repo, then a Chunks body: no answer until Put_End
-    Put_End,       // org, repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
-    Get,           // org, repo, count u16 x address -> Chunks in order, Lack for those not there
-    Head_Set,      // org, repo, target -> missing u32 (0: this device's head moved)
-    Bookmark_Move, // org, repo, expect, next, why u8 (authority.Move_Why: Publish or Revert), name -> missing u32, held: moved when missing is 0 and held is next; Fail(Diverged) when next does not come from expect, Fail(Locked) when a hold keeps a path it changes from its mover
-    Hold_Set,      // org, repo, kind u8 (authority.Hold_Kind), min_role u8, force u8, base (the address of the file where the locker stands; zero: none, and of a rule), path, count u16 x key -> Ok; a lock names its taker alone, Fail(Stale) when main has another version of the file
-    Hold_Drop,     // org, repo, force u8, count u16 x path -> dropped u16
-    // Fail(Locked) of a Bookmark_Move or a Hold_Set names the hold in the way after the code: the key of who stands behind it, and its path.
-    Cache_Holds,   // org, toolchain [32]u8 (zero withdraws), ip [16]u8, port u16
-    Cache_Sources, // org, toolchain, ip, port, wan u8 -> count u8 x Cache_Source
-    Cache_Get,     // org, count u16 x key -> count x output address (zero: a miss)
-    Cache_Put,     // org, key, output -> the output that stands for key
-    Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
-    Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
-    Event,         // id, kind u8 (Event_Kind), org, then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [16]u8 (Ip) and port u16, the repository and the revision (Meet)
-    Holds,         // org, repo, revision, ip [16]u8 (Ip), port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
-    Sources,       // org, repo, revision, ip [16]u8, port u16 -> count u8 x (key, ip [16]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
-    Audit_Read,    // org, limit u16 -> the last lines of the org's log, oldest first (authority.audit_parse reads one): an admin's
-    Org_Policy,    // org, cache policy u8 (authority.Cache_Policy) -> Ok: an admin's
-    Cache_Purge,   // org, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
-    Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
-    Obliterate,    // org, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
+    Team_Usage,     // team -> Team_Usage, for a member
+    Team_Create,    // team, name, person, device, operator secret [32]u8
+    Team_Read,      // team -> the team's document as its reader may see it
+    Member_Set,    // team, key, role u8, person, device
+    Member_Remove, // team, key
+    Repo_Set,      // team, repo, access u8, min_role u8, name, count u16 x (key, role u8): the repository as authority.Repo says it
+    Repo_Remove,   // team, repo -> Ok
+    Invite_Make,   // team, role u8, seconds u32, person -> secret [32]u8
+    Invite_Redeem, // team, secret, person, device -> role u8
+    Invite_Drop,   // team, hash
+    Token_Make,    // team, scopes u8, seconds u32, label -> secret [32]u8
+    Token_Use,     // team, secret -> scopes u8
+    Token_Drop,    // team, hash
+    Refs_Read,     // team, repo -> the repository's refs document: its branches, heads and locks
+    Graph,         // team, repo, want, count u16 x have -> Chunks of every commit and folder want reaches that no have does
+    Missing,       // team, repo, count u16 x address -> room u64, count u16 x address: the bytes the team's quota and the server's disk leave to write there, and those the repository's store lacks; a zero repo (CACHE) names the team's cache, here and in Put, Put_End and Get
+    Put,           // team, repo, then a Chunks body: no answer until Put_End
+    Put_End,       // team, repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
+    Get,           // team, repo, count u16 x address -> Chunks in order, Lack for those not there
+    Packed,        // team, repo, count u16 x address -> packs u16, chunks u16, packs x URL, chunks x Packed_Chunk: where the server's bucket has some of them
+    Head_Set,      // team, repo, target, count u16 x target, and after a zero target count u16 x target -> missing u32, held: when missing is 0 this device has a head at the first target. Of the others end those the first target reaches a later version of whole, and of all its heads those that a branch or another of them reaches; the rest stay. A zero first target ends the others as they are and adds one at each of the last list, which they or another of its heads reached
+    Branch_Move, // team, repo, expect, next, force u8, name -> missing u32, held: moved when missing is 0 and held is next; Fail(Diverged) when next does not come from expect, or when a zero next would remove a branch main does not reach and force is not set; Fail(Locked) when a lock keeps a path it changes from its mover
+    Branch_Protect, // team, repo, protected u8, name -> Ok: an admin's; a protected branch is not removed, as main takes it in either
+    Head_Retire,   // team, repo, key, count u16 x target -> retired u16: the heads of the device key at them end; another device's, for an admin
+    Lock_Set,      // team, repo, kind u8 (authority.Lock_Kind), min_role u8, force u8, base (the address of the file where the locker stands; zero: none, and of a protected path), path, count u16 x key -> Ok; one that is Taken names its taker alone, Fail(Stale) when main has another version of the file
+    Lock_Drop,     // team, repo, force u8, count u16 x path -> dropped u16
+    // Fail(Locked) of a Branch_Move or a Lock_Set names the lock in the way after the code: the key of who stands behind it, and its path.
+    Cache_Holds,   // team, toolchain [32]u8 (zero withdraws), ip [16]u8, port u16
+    Cache_Sources, // team, toolchain, ip, port, wan u8 -> count u8 x Cache_Source
+    Cache_Get,     // team, count u16 x key, shader u8 -> count x output address (zero: a miss)
+    Cache_Put,     // team, key, output, shader u8 (an admin's or a token's alone) -> the output that stands for key
+    Watch,         // team -> Ok, then an Event of this id whenever the team or the refs of a repository of it this device reads move
+    Note,          // team, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the team, it went to
+    Event,         // id, kind u8 (Event_Kind), team, then a repository's id (Refs), nothing (Team), who sent it and its bytes (Note) or who to meet, its ip [16]u8 (Ip) and port u16, the repository and the revision (Meet)
+    Holds,         // team, repo, revision, ip [16]u8 (Ip), port u16, on a connection that watches team: this machine holds the files of revision (zero: of none) and meets a member there
+    Sources,       // team, repo, revision, ip [16]u8, port u16 -> count u8 x (key, ip [16]u8, port u16): members online that lock revision's files, each told to meet the asker at that port
+    Audit_Read,    // team, limit u16 -> the last lines of the team's log, oldest first (authority.audit_parse reads one): an admin's
+    Team_Policy,    // team, cache policy u8 (authority.Cache_Policy) -> Ok: an admin's
+    Cache_Purge,   // team, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
+    Cache_Stats,   // team -> bytes u64, entries u32: what the team's cache holds
+    Obliterate,    // team, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
+    Artifact_Set,  // team, repo, commit, digest, size i64, keep count u16, keep days u16, platform, label -> Ok (authority.Artifact_Record)
+    Artifact_List, // team, repo, commit, platform, label (zero and empty: any) -> an Artifacts document of those there are, oldest first
+    Artifact_Drop, // team, repo, commit, platform, label (empty: any) -> dropped u16
+    Sweep_Stats,   // team -> Sweep_Stats: an admin's
     // A live session of the editor (kai/hub/sessions.odin): what the server keeps of it lives as
     // long as the watching connection of its host.
-    Session_Echo_Token, // org -> token [16]u8: what this connection sends the server's UDP port (ECHO_PROBE) so it sees where its datagrams come from
-    Session_Open,  // org, repo, revision, dh [32]u8, count u8 x (ip [16]u8, port u16): on a connection that watches org, this device hosts a session of repo at revision, as dh; its own candidates
-    Session_Close, // org: the session this connection hosts ends
-    Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision, dh [32]u8): the sessions open where this device has a role of its own
-    Session_Join,  // org, repo, host key, dh [32]u8, count u8 x (ip [16]u8, port u16) -> role u8, revision, dh [32]u8 of the host, count u8 x (ip [16]u8, port u16): the host is told the same of the guest (Session_Meet)
-    Presence,      // org, repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch org now (0: offline); for who has a role of its own there
-    Session_Relay, // org: activate the last introduction of this watching guest
-    Ephemeral_Set,  // org, repo, revision, seconds u32, name
-    Ephemeral_List, // org, repo, name (empty: all) -> u16 x (name, revision, author, expires ns)
-    Ephemeral_Drop, // org, repo, name
-    Session_Data,  // id zero, org, destination dh [32]u8, sealed datagram: no reply
-    Release_Upload_Begin,  // digest, size i64 -> offset i64, sealed u8
-    Release_Upload_Chunk,  // offset i64, bytes (on the grant of Begin)
-    Release_Upload_Finish, // seal the current upload
-    Release_Commit,        // signed manifest
-    Release_Resolve,       // game, release (zero: head) -> signed manifest
-    Release_Download_Chunk,// game, release, target, offset i64, size u32 (<= FRAME_FILL) -> bytes
-    Release_Rollback,      // game, release
-    Release_List,          // game -> head, count u16 x release
-    Account_Register, Account_Me, Account_Profile_Set,
-    Account_Pair_Request, Account_Pair_Approve, Account_Device_Revoke, Account_Recover,
-    Friend_Request, Friend_Respond, Friend_Remove, Friend_Block, Friend_List,
-    Friend_Match_Invite, Friend_Invites_Poll,
-    Org_Checkout, // org -> a short-lived Polar checkout URL for an admin
+    Session_Echo_Token, // team -> token [16]u8: what this connection sends the server's UDP port (ECHO_PROBE) so it sees where its datagrams come from
+    Session_Open,  // team, repo, revision, dh [32]u8, count u8 x (ip [16]u8, port u16): on a connection that watches team, this device hosts a session of repo at revision, as dh; its own candidates
+    Session_Close, // team: the session this connection hosts ends
+    Session_List,  // team, repo (zero: every one it reads) -> count u8 x (repo, host key, revision, dh [32]u8): the sessions open where this device has a role of its own
+    Session_Join,  // team, repo, host key, dh [32]u8, count u8 x (ip [16]u8, port u16) -> role u8, revision, dh [32]u8 of the host, count u8 x (ip [16]u8, port u16): the host is told the same of the guest (Session_Meet)
+    Presence,      // team, repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch team now (0: offline); for who has a role of its own there
+    Session_Relay, // team: activate the last introduction of this watching guest
+    Ephemeral_Set,  // team, repo, revision, seconds u32, name
+    Ephemeral_List, // team, repo, name (empty: all) -> u16 x (name, revision, author, expires ns)
+    Ephemeral_Drop, // team, repo, name
+    Session_Data,  // id zero, team, destination dh [32]u8, sealed datagram: no reply
 }
 
 EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown
@@ -110,14 +103,26 @@ EPHEMERAL_SECONDS_MAX :: 7*24*60*60
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
 
-Billing_Status :: enum u8 {None,Active,Past_Due,Cancelled,Expired,Refunded,Operator}
+// What a team holds on its server and may hold there, in bytes. A cache limit
+// of zero means the server hosts no build cache.
+Team_Usage :: struct #packed {
+    repo_bytes,repo_limit,cache_bytes,cache_limit:i64le,
+}
 
-// Times are Unix seconds. A zero byte limit means the service is unavailable.
-Plan_Info :: struct #packed {
-    plan:u8,
-    billing_status:Billing_Status,
-    period_end,grace_until:i64le,
-    repo_bytes,repo_limit,cache_bytes,cache_limit,relay_bytes,relay_limit:i64le,
+// What the last sweep of a team's stores did; at is zero when this run of the
+// server swept none yet.
+Sweep_Stats :: struct #packed {
+    at:i64le,         // ns: when it began
+    duration:i64le,   // ns
+    live:i64le,       // bytes that stay, of the stores swept
+    freed:i64le,      // bytes the disk got back
+    stores:u32le,     // swept
+    incomplete:u32le, // of those, where a ref reaches an object that is not whole: nothing was reclaimed
+    compacted:u32le,  // packs whose live chunks were written again
+    heads:u32le,      // of devices, ended
+    outputs:u32le,    // of the cache, forgotten
+    artifacts:u32le,  // records past their time
+    reason:store.Sweep_Incomplete, // the first reason something was left that could have gone
 }
 
 // Why a server refuses a request: what its asker may act on.
@@ -125,29 +130,28 @@ Refusal :: enum u8 {
     None,
     Invalid,      // a body that does not parse or an argument out of its range
     Unauthorized, // the role of the device does not allow it
-    Missing,      // no such org, repository, member, invite, token or hold
+    Missing,      // no such team, repository, member, invite, token or lock
     Exists,
     Expired,
-    Moved,        // a bookmark is not where its mover saw it
+    Moved,        // a branch is not where its mover saw it
     Locked,       // another member holds the path
     Busy,         // the server is at a bound or its state kept changing: try again
-    Quota,        // the plan excludes or caps this service
-    Full,         // the org's quota does not hold it
+    Full,         // the team's quota or the server's disk does not hold it
     Failed,       // the server could not read or write its state
-    Diverged,     // a bookmark's new place does not come from where it is
+    Diverged,     // a branch's new place does not come from where it is
     Stale,        // what the request stands on is behind what the server holds
     Gone,         // the content was removed from the repository for good
 }
 
 // Sessions: a repository's id, whose live sessions opened or ended. Session_Meet, to a host:
 // repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16). Presence: the key of a
-// member whose first connection began to watch the org or whose last one ended, to the watchers
+// member whose first connection began to watch the team or whose last one ended, to the watchers
 // that know it (Presence says who is online now). Session_Data: the sending
 // session's public key and one end-to-end datagram.
-Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet,Presence,Session_Data}
+Event_Kind :: enum u8 {None,Refs,Team,Note,Meet,Sessions,Session_Meet,Presence,Session_Data}
 
 SESSION_CANDIDATES :: 6 // five advertised addresses and one observed UDP endpoint
-SESSION_PACKET :: wire.PACKET_BYTES
+SESSION_PACKET :: 1200
 ECHO_TOKEN :: 16
 ECHO_BYTES :: 5+ECHO_TOKEN // a datagram of the echo: its kind, then the token
 ECHO_PROBE :: "KAI8P"      // what a machine sends the server's UDP port
@@ -159,10 +163,17 @@ Session_Candidate :: struct #packed {ip:[16]u8,port:u16le}
 
 SOURCES_MAX :: 4 // members one download is introduced to
 
+// One chunk of a pack a Packed answer names: raw, at offset of the pack.
+Packed_Chunk :: struct #packed {
+    index:u16le, // of the addresses asked
+    pack:u16le,  // of the packs of the answer
+    offset,size:u32le,
+}
+
 // Meet for a cache uses CACHE and the toolchain hash in place of a revision.
 Cache_Source :: struct #packed {key:Key,ip:Ip,port:u16le,lan:u8}
 
-// A server keeps a store for each repository of an org and one for the org's
+// A server keeps a store for each repository of a team and one for the team's
 // cache: where a Missing, a Put or a Get names a repository, zero is the cache.
 CACHE :: Repo_Id{}
 
@@ -294,13 +305,13 @@ socket_dial :: proc(address:string,cancel:^bool,within:time.Duration) -> (socket
     socket_size(socket)
     // Bound before it connects, sharing its port: a meeting arranged on it binds the same (conn_meet).
     if !socket_share(socket) || net.bind(socket,{socket_any(family),0})!=nil || net.set_blocking(socket,false)!=nil ||
-       !wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(endpoint)) {
+       !base.socket_connect(socket,endpoint) {
         net.close(socket)
         return {},false
     }
     started:=time.tick_now()
     for {
-        ready,connected:=wire.socket_connected(net.Socket(socket))
+        ready,connected:=base.socket_connected(socket)
         if ready && connected {break}
         if ready || time.tick_since(started)>(within>0?within:DIAL_SECONDS*time.Second) || cancel!=nil && sync.atomic_load(cancel) {
             net.close(socket)
@@ -383,10 +394,10 @@ socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool,
         socket_size(socket)
         fast:=false
         if socket_share(socket) && net.bind(socket,{socket_any(family),port})==nil && net.set_blocking(socket,false)==nil &&
-           wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
+           base.socket_connect(socket,remote) {
             tried:=time.tick_now()
             for time.tick_since(tried)<MEET_ATTEMPT && time.tick_since(started)<within {
-                ready,connected:=wire.socket_connected(net.Socket(socket))
+                ready,connected:=base.socket_connected(socket)
                 if ready && connected && net.set_blocking(socket,true)==nil {return socket,true}
                 if ready {
                     fast=time.tick_since(tried)<5*time.Millisecond
@@ -548,7 +559,7 @@ conn_receive :: proc(
     if !raw_receive(c,sealed,&begun,stop,wait,deadline) {return}
     plain:=buffer[:length-NOISE_TAG]
     if !cipher_open(&c.receive,sealed,plain) {return}
-    if plain[0]==0 || plain[0]>u8(max(Msg)) {return}
+    if plain[0]==0 || plain[0]>u8(max(Msg)) && plain[0]<MSG_EXTENSION {return}
     return Msg(plain[0]),plain[1:],true
 }
 

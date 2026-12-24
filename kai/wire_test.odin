@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:crypto"
 import "core:fmt"
 import "core:math/rand"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -27,9 +28,9 @@ until :: proc(seconds:f64,data:rawptr,done:proc(data:rawptr) -> bool) -> bool {
     return done(data)
 }
 
-// A change of files (path, text) in s, signed by identity.
+// A commit of files (path, text) in s, signed by identity.
 @(private="file")
-change_of :: proc(t:^testing.T,s:^store.Store,identity:^Identity,files:[][2]string) -> Revision {
+commit_of :: proc(t:^testing.T,s:^store.Store,identity:^Identity,files:[][2]string) -> Revision {
     list:=make([dynamic]File,context.temp_allocator)
     for f in files {
         address,e:=store.put(s,transmute([]u8)f[1])
@@ -39,8 +40,8 @@ change_of :: proc(t:^testing.T,s:^store.Store,identity:^Identity,files:[][2]stri
     slice.sort_by(list[:],proc(a,b:File) -> bool {return a.path<b.path})
     tree,te:=tree_build(s,list[:])
     testing.expect_value(t,te,Error.None)
-    c:=Change{id=random_id(Change_Id),tree=tree,author=identity.key,created=1,written=1,description="work"}
-    revision,ce:=change_put(s,&c,identity)
+    c:=Commit{id=random_id(Commit_Id),tree=tree,author=identity.key,created=1,written=1,description="work"}
+    revision,ce:=commit_put(s,&c,identity)
     testing.expect_value(t,ce,Error.None)
     testing.expect_value(t,store.commit(s),store.Error.None)
     return revision
@@ -198,7 +199,7 @@ a_closure_is_whole_only_when_every_chunk_is_here :: proc(t:^testing.T) {
     big:=make([]u8,4*store.CHUNK_MAX,context.temp_allocator)
     for &x in big {x=u8(rand.uint32())}
     identity:=identity_make()
-    revision:=change_of(t,&a,&identity,{{"big.bin",string(big)},{"small.txt","hello"}})
+    revision:=commit_of(t,&a,&identity,{{"big.bin",string(big)},{"small.txt","hello"}})
     // Every chunk a holds, and which of them are leaves of big.bin.
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     present,missing:=make([dynamic]store.Hash,context.temp_allocator),make([dynamic]store.Hash,context.temp_allocator)
@@ -286,8 +287,8 @@ an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
     cases:=[]Case{
         {"an older end that dials",false,string(old[:]),.Version},
         {"an older end that answers",true,string(old[:]),.Version},
-        {"an end of the wire before",true,"KAI0019\n",.Version},
-        {"an end of a wire to come",false,"KAI0021\n",.Version},
+        {"an end of the wire before",true,"KAI0022\n",.Version},
+        {"an end of a wire to come",false,"KAI0024\n",.Version},
         {"an end that says half a banner and leaves",true,"KAI0",.Unreachable},
         {"an end that says nothing and leaves",false,"",.Unreachable},
     }
@@ -329,7 +330,7 @@ two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
         other:=End{socket=socket,remote=remote,initiator=round%2==0}
         run:=thread.create_and_start_with_poly_data(&other,proc(x:^End) {
             c:^Conn
-            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0021\n")
+            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0024\n")
             if c!=nil {conn_release(c)}
             net.close(x.socket)
         },context)

@@ -23,7 +23,6 @@ struct Params_Block { uint scale; uint layers; uint transmission; uint geometry;
 #define VIS_IDS_VALID (params.geometry != 0u)
 #include "vis_geometry.slang"
 #include "gbuffer.slang"
-#include "gbuffer_build.slang"
 // The normal, bent normal and hidden share of each point (contact_ao.comp).
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<uint2> contact_raw : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 // x: the irradiance around the normal by the contact occlusion; y: the light
@@ -66,24 +65,8 @@ mhalf contact_weight(uint2 raw, float d, int2 p, int2 offset, float3 position, f
     return mhalf(exp2(-abs(height) * plane.falloff)) * facing4 * facing4;
 }
 
-// Only anisotropic points need mesh tangents. Use the visible cut and posed
-// vertices, without evaluating a surface program or sampling normal maps.
-float3 contact_anisotropy_axis(int2 p, uint id, float3 normal, float2 rotation) {
-    Visible_Cluster entry = vis_clusters[visibility_entry(id)];
-    Instance inst = scene_instance(entry.instance);
-    Mesh mesh = meshes[instance_mesh(inst)];
-    Cluster cluster = cluster_at(entry.cluster);
-    Cluster_Block block = visible_block(mesh, cluster, entry);
-    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
-    uint first = visibility_triangle(id) * 3u;
-    float4 clip[3], t[3];
-    [ForceUnroll] for (uint i = 0u; i < 3u; i++) {
-        Gbuffer_Corner corner = gbuffer_corner_place(inst, mesh, cluster, block, k, first + i);
-        clip[i] = view_clip(corner.world);
-        t[i] = instance_tangent(inst, k.mirrored, corner.v.tangent);
-    }
-    float3 w = visibility_barycentrics(visibility_edges(clip[0], clip[1], clip[2]), float2(p) + 0.5);
-    float4 tangent = t[0] * w.x + t[1] * w.y + t[2] * w.z;
+// The grooves of a point along the tangent of its mesh, without sampling normal maps.
+float3 contact_anisotropy_axis(float4 tangent, float3 normal, float2 rotation) {
     float3 axis = rotation.x * tangent.xyz + rotation.y * tangent.w * cross(normal, tangent.xyz);
     return axis - normal * dot(normal, axis);
 }
@@ -145,15 +128,16 @@ void main(uint3 thread : SV_DispatchThreadID) {
     }
     Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
     float3 position = hit.position, view = -hit.view;
-    uint id = vis_geometry_id(p);
+    float3 rest = position - pixel_rest(p, depth);
+    uint id = vis_geometry_id(p, depth);
     float contact = 1.0;
-    float3 n, bent;
+    float3 plane, bent;
     if (MIRAI_GATHER_ONLY) {
-        n = bent = vis_geometry_plane(p, depth, hit, id);
+        plane = bent = vis_geometry_plane(p, depth, hit, id);
     } else {
         uint2 raw = contact_raw.Load(int3(q, 0));
-        n = gbuffer_normal_unpack(raw.x);
-        contact = filter_contact(q, points, scale, raw, position, n, depth, bent);
+        plane = gbuffer_normal_unpack(raw.x);
+        contact = filter_contact(q, points, scale, raw, position, plane, depth, bent);
     }
     // Only scalar lobe widths and presence come from the row. Maps, programs
     // and layer response are evaluated once at the receiving pixel.
@@ -169,6 +153,11 @@ void main(uint3 thread : SV_DispatchThreadID) {
     } else if (layered && params.transmission != 0u) {
         bits = MATERIAL_LAYER_DIFFUSE_TRANSMISSION;
     }
+    // What is near stands over the plane. The light around is that of the
+    // smooth normal, from which the bent one leans as it does from the plane.
+    Vis_Geometry_Frame smooth = vis_geometry_frame(id, rest, hit.view, plane, (bits & MATERIAL_LAYER_ANISOTROPY) != 0u);
+    float3 n = smooth.normal;
+    bent = turn_between(bent, plane, n);
     // Only the layers use BRDF albedo here. Zero reflectance skips its lookup
     // while still setting up the same mirror direction and width for the probes.
     Shading s;
@@ -181,7 +170,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
         if ((bits & MATERIAL_LAYER_ANISOTROPY) != 0u) {
             Material_Anisotropy grooves = materials[row].blocks.anisotropy;
             if (grooves.amount > 0.0) {
-                float3 axis = contact_anisotropy_axis(p, id, n, grooves.rotation);
+                float3 axis = contact_anisotropy_axis(smooth.tangent, n, grooves.rotation);
                 if (dot(axis, axis) > 1e-8) {
                     layers.bits |= MATERIAL_LAYER_ANISOTROPY;
                     layers.tangent = normalize(axis);
@@ -200,7 +189,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     uint wants = INDIRECT_DIFFUSE | INDIRECT_SPECULAR | (s.coat > 0.0 ? INDIRECT_COAT : 0u);
     bool thin = direct_thin(bits);
     if (!thin) wants |= INDIRECT_NO_BACK;
-    Indirect light = indirect_lobes(position - pixel_rest(p, depth), n, view, s, wants, 1.0);
+    Indirect light = indirect_lobes(rest, n, view, s, wants, 1.0);
     // The light around each lobe keeps the share of its cone within the cone
     // the contact occlusion leaves open about the bent normal: the probes see
     // past what stands this near, and a lobe reads them at least as wide as

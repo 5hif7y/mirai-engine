@@ -127,7 +127,10 @@ late     send and receive
   Past the budget of time it places the entity where the server says. The ring shares unchanged
   tables and storages and saves sparse row changes against a common layout. Stamps capture
   local writes and structural changes too. `Replicate.predict` selects a simulation timeline
-  and does not filter history. A new scene resets the ring.
+  and does not filter history. Device input and streaming sources come from each tick's slot.
+  A new scene resets the ring. Across a section topology or readiness change, a resolved
+  reference or a replaced content generation the client takes the server state in the present.
+  A first load keeps the ring. Replay sees only work available at its recorded generation.
 - **What a `fixed` step owes to this:** depend only on the `World` and its input, and guard what
   leaves the world with `Time.resimulating`
   ([Time](../../mirai-core/references/core.md#core-storages)). `sync_test` runs the last ticks again

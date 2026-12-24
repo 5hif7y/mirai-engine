@@ -109,6 +109,8 @@ the_sphere_does_not_drop_a_point_on_the_keep_boundary :: proc(t:^testing.T) {
 @(test_world)
 Far_World :: struct {
     using world:Test_World,
+    time:core.Time,
+    frame:core.Frame_Time,
     ids:core.Table(core.Id),
     references:core.Table(scene.Scene_Reference),
     worlds:core.Table(core.World_Transform),

@@ -527,12 +527,14 @@ spawn_tick_platform_targets_survive_a_full_removal_budget_unless_placed_at_rest 
 a_platform_moves_from_its_spawn_place_when_its_mesh_job_finishes :: proc(t:^testing.T) {
     g:=new(Geometry_Test)
     defer free(g)
-    if !geometry_test_init(t,g) {return}
+    mesh:=base.Asset_Id{61,81}
+    if !geometry_test_init(t,g,geometry_floor(t,mesh)) {return}
     defer jobs.system_destroy(&g.app.jobs)
     defer geometry_test_destroy(g)
     if !testing.expect(t,jobs.system_init(&g.app.jobs,{threads=2})) {return}
-    mesh,ok:=geometry_test_mesh(g)
-    if !testing.expect(t,ok) {return}
+    // The file has arrived. Its collision tree still needs a job.
+    mesh_file_of(&g.meshes,&g.app,mesh,.Mesh,false)
+    geometry_finish(g)
     e:=core.create(&g.entities)
     core.add(&g.transforms,e,core.Transform{rotation=1,scale={1,1,1}})
     core.add(&g.statics,e,render.Mesh_Renderer{mesh=mesh})
@@ -544,7 +546,7 @@ a_platform_moves_from_its_spawn_place_when_its_mesh_job_finishes :: proc(t:^test
     physics_test_step(&g.f)
     testing.expect_value(t,len(g.state.deferred),1)
     testing.expect_value(t,physics_test_pose(&g.f,e).position,[3]f32{4,0,0})
-    for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
+    geometry_finish(g)
     physics_test_step(&g.f)
     testing.expect_value(t,len(g.state.deferred),0)
     testing.expect(t,abs(physics_test_pose(&g.f,e).position.y-0.25)<1e-5)

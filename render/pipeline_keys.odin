@@ -19,13 +19,13 @@ import "mirai:std/base"
 // key that names what the shaders in use lack is skipped, and the list is
 // text:
 //
-//	mirai pipeline keys 1
+//	mirai pipeline keys 2
 //	<day> <stage> <any|software|hardware> <program|-> [constant ...]
 //
 // day: the unix day a run last bound it; a key none bound for
 // PIPELINE_KEY_DAYS goes when the list is written again.
 
-PIPELINE_KEYS_HEADER :: "mirai pipeline keys 1"
+PIPELINE_KEYS_HEADER :: "mirai pipeline keys 2"
 PIPELINE_KEYS_MAX :: 1024        // keys of a list at most; past them, those bound longest ago go
 PIPELINE_KEYS_BYTES :: 256 << 10 // of the text of a list at most
 PIPELINE_KEY_NAME :: 96          // bytes of a stage, program or constant name at most
@@ -46,12 +46,12 @@ Pipeline_Key_Text :: struct {
 // A pipeline of a stage of an extension (stage_pipeline), by the fields of
 // its Stage_Pipeline_Desc: the line
 //
-//	<day> extension <Frame_Stage> <shader> <fragment|-> <program|-> <Blend_Mode> <targets> <0|1>
+//	<day> extension <Frame_Stage> <shader> <fragment|-> <program|-> <Blend_Mode> <targets> <0|1> <Cull_Mode>
 //
-// targets: the bits of its Decal_Targets; the last, whether it distorts.
+// targets: the bits of its Decal_Targets; the flag, whether it distorts.
 @(private)
 Pipeline_Extension_Text :: struct {
-	frame_stage, shader, fragment, program, blend: string,
+	frame_stage, shader, fragment, program, blend, cull: string,
 	targets:    u8,
 	distortion: bool,
 }
@@ -113,8 +113,8 @@ pipeline_keys_parse :: proc(text: string, out: ^[dynamic]Pipeline_Key_Text) -> (
 		}
 		if fields[0] == PIPELINE_KEY_EXTENSION {
 			e := &key.extension
-			if count != 8 {return "a pipeline key of an extension does not have its eight fields"}
-			e.frame_stage, e.shader, e.fragment, e.program, e.blend = fields[1], fields[2], fields[3], fields[4], fields[5]
+			if count != 9 {return "a pipeline key of an extension does not have its nine fields"}
+			e.frame_stage, e.shader, e.fragment, e.program, e.blend, e.cull = fields[1], fields[2], fields[3], fields[4], fields[5], fields[8]
 			targets := 0
 			for c in transmute([]u8)fields[6] {
 				if c < '0' || c > '9' || targets > 255 {return "a pipeline key of an extension has no decal targets"}
@@ -189,8 +189,9 @@ pipeline_keys_resolve :: proc(r: ^Renderer, texts: []string, allocator := contex
 			e := text.extension
 			stage, staged := reflect.enum_from_name(Frame_Stage, e.frame_stage)
 			blend, blended := reflect.enum_from_name(rhi.Blend_Mode, e.blend)
-			if extensions == nil || !staged || !blended {continue}
-			desc := Stage_Pipeline_Desc{stage = stage, shader = e.shader, name = e.shader, blend = blend, targets = transmute(Decal_Targets)e.targets, distortion = e.distortion}
+			cull, culled := reflect.enum_from_name(rhi.Cull_Mode, e.cull)
+			if extensions == nil || !staged || !blended || !culled {continue}
+			desc := Stage_Pipeline_Desc{stage = stage, shader = e.shader, name = e.shader, blend = blend, cull = cull, targets = transmute(Decal_Targets)e.targets, distortion = e.distortion}
 			if e.fragment != "-" {desc.fragment = e.fragment}
 			if e.program != "-" {
 				for program in renderer_programs(r) {
@@ -333,6 +334,7 @@ Extension_Key :: struct {
 	key:            u64, // of the row
 	stage:          Frame_Stage,
 	blend:          rhi.Blend_Mode,
+	cull:           rhi.Cull_Mode,
 	targets:        Decal_Targets,
 	distortion:     bool,
 	program:        u32,
@@ -348,7 +350,7 @@ Extension_Key :: struct {
 extension_key_keep :: proc(r: ^Renderer, row: ^Stage_Pipeline, desc: Stage_Pipeline_Desc) {
 	if r.extension_key_count == EXTENSION_KEYS || !pipeline_key_name_valid(desc.shader) || desc.fragment != "" && !pipeline_key_name_valid(desc.fragment) {return}
 	e := &r.extension_keys[r.extension_key_count]
-	e^ = {row = int((uintptr(row) - uintptr(&r.stage_pipelines[0])) / size_of(Stage_Pipeline)), key = row.key, stage = desc.stage, blend = desc.blend, targets = desc.targets,
+	e^ = {row = int((uintptr(row) - uintptr(&r.stage_pipelines[0])) / size_of(Stage_Pipeline)), key = row.key, stage = desc.stage, blend = desc.blend, cull = desc.cull, targets = desc.targets,
 		distortion = desc.distortion && desc.stage == .Blend, program = desc.program if desc.program != GPU_NONE else 0}
 	e.shader_length = u8(copy(e.shader[:], desc.shader))
 	e.fragment_length = u8(copy(e.fragment[:], desc.fragment))
@@ -373,7 +375,8 @@ extension_key_write :: proc(r: ^Renderer, b: ^strings.Builder, e: ^Extension_Key
 	}
 	strings.write_byte(b, ' ')
 	strings.write_uint(b, uint(transmute(u8)e.targets))
-	strings.write_string(b, " 1" if e.distortion else " 0")
+	strings.write_string(b, " 1 " if e.distortion else " 0 ")
+	strings.write_string(b, reflect.enum_string(e.cull))
 	return true
 }
 

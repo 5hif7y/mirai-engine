@@ -10,6 +10,7 @@ import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
@@ -24,7 +25,7 @@ Api_Collab_Host_Params :: struct {
 Api_Collab_Join_Params :: struct {
     host:[64]u8 `mirai:"text,optional,label=Who hosts the session of the open project's repository: a name, name@device or at least 4 hex digits of its key (sessions of collab.status); empty: the only one"`,
     name:[COLLAB_NAME_BYTES]u8 `mirai:"text,optional"`,
-    org:[64]u8 `mirai:"text,optional,label=Org name or id when joining a repository other than the open project"`,
+    team:[64]u8 `mirai:"text,optional,label=Team name or id when joining a repository other than the open project"`,
     repository:[vcs.NAME_MAX]u8 `mirai:"text,optional,label=Repository name or id when joining a project not open yet; pulls it locally if absent"`,
     folder:[project.RECENT_PATH]u8 `mirai:"text,optional,label=Where to pull the repository if absent locally; empty uses the default projects folder"`,
 }
@@ -35,7 +36,7 @@ Api_Collab_Transport :: struct {
     packets_invalid:u64 `mirai:"label=Datagrams with a wrong size, checksum or contents"`,
     handshakes_refused:u64 `mirai:"label=Handshakes answered with a denial"`,
     handshakes_dropped:u64 `mirai:"label=Handshakes ignored"`,
-    relay:remote.Relay_Stats `mirai:"label=Bytes of sealed datagrams queued in each direction and dropped locally"`,
+    relay:online.Relay_Stats `mirai:"label=Bytes of sealed datagrams queued in each direction and dropped locally"`,
 }
 
 Api_Collab_Peer :: struct {
@@ -52,14 +53,14 @@ Api_Collab_Peer :: struct {
 
 Api_Collab_Session :: struct {
     host:[64]u8 `mirai:"text,label=The host's device key in hex: what collab.join takes"`,
-    name,device:[vcs.NAME_MAX]u8 `mirai:"text,label=The host, as the org record names it"`,
-    revision:[64]u8 `mirai:"text,label=The change it hosts at"`,
+    name,device:[vcs.NAME_MAX]u8 `mirai:"text,label=The host, as the team record names it"`,
+    revision:[64]u8 `mirai:"text,label=The commit it hosts at"`,
 }
 
 Api_Collab_Member :: struct {
     key:[64]u8 `mirai:"text,label=Its device key in hex"`,
-    name,device:[vcs.NAME_MAX]u8 `mirai:"text,label=As the org record names them"`,
-    online:bool `mirai:"label=Connected to the organization or already in this session"`,
+    name,device:[vcs.NAME_MAX]u8 `mirai:"text,label=As the team record names them"`,
+    online:bool `mirai:"label=Connected to the team or already in this session"`,
     joined:bool `mirai:"label=Already in this session"`,
     invited:bool `mirai:"label=Offered this host's session, and not declined"`,
     declined:bool `mirai:"label=Declined this host's session"`,
@@ -67,7 +68,7 @@ Api_Collab_Member :: struct {
 
 Api_Collab_Invite :: struct {
     from:[64]u8 `mirai:"text,label=The sender's device key in hex"`,
-    name:[vcs.NAME_MAX]u8 `mirai:"text,label=The sender, as the org record names the member"`,
+    name:[vcs.NAME_MAX]u8 `mirai:"text,label=The sender, as the team record names the member"`,
     repository:[vcs.NAME_MAX]u8 `mirai:"text,label=The repository of the session"`,
 }
 
@@ -84,7 +85,7 @@ COLLAB_SESSIONS :: KAI_SESSIONS
 
 Api_Collab_Status :: struct {
     role:Collab_Role,
-    phase:Collab_Phase `mirai:"label=A guest: Connecting (asking the org's server), Updating (preparing the temporary project), Syncing (receiving the scene), Joined"`,
+    phase:Collab_Phase `mirai:"label=A guest: Connecting (asking the team's server), Updating (preparing the temporary project), Syncing (receiving the scene), Joined"`,
     port:int,
     reason:[256]u8 `mirai:"text,label=Why the session ended, and what to do"`,
     host_revision:[64]u8 `mirai:"text,label=Kai revision of the session build"`,
@@ -95,7 +96,7 @@ Api_Collab_Status :: struct {
     join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot or, when continued, the switch of code on the same connection; interrupted_ms is the part without editing"`,
     updating:bool `mirai:"label=A guest: it builds the host's new revision behind the session and Play waits for it"`,
     publish_ms:f64 `mirai:"label=The host: milliseconds its last build held the session's traffic while its revision went up"`,
-    nat_probe_ok:bool `mirai:"label=The org's server saw where this end's UDP comes from"`,
+    nat_probe_ok:bool `mirai:"label=The team's server saw where this end's UDP comes from"`,
     port_retried:bool `mirai:"label=The guest tried a new UDP port during this connection attempt"`,
     relayed:bool `mirai:"label=At least one local connection is using the Kai relay"`,
     peers:[COLLAB_PEERS]Api_Collab_Peer `mirai:"label=The first count are in the session"`,
@@ -105,7 +106,7 @@ Api_Collab_Status :: struct {
     sent_edits,received_edits,sent_ops,received_ops:u64,
     sessions:[COLLAB_SESSIONS]Api_Collab_Session `mirai:"label=Live sessions of the open project's repository that others host, which this device may join; the first session_count"`,
     session_count:int,
-    members:[COLLAB_MEMBERS]Api_Collab_Member `mirai:"label=Members with a role of their own in the project's repository, as the org's server lists them, but this machine, online first; the first member_count. An invitation reaches the online ones"`,
+    members:[COLLAB_MEMBERS]Api_Collab_Member `mirai:"label=Members with a role of their own in the project's repository, as the team's server lists them, but this machine, online first; the first member_count. An invitation reaches the online ones"`,
     member_count:int,
     invites:[COLLAB_INVITES]Api_Collab_Invite `mirai:"label=Invitations to sessions waiting for an answer, oldest first; the first invite_count. The Session button shows a dot while there is one"`,
     invite_count:int,
@@ -133,8 +134,8 @@ collab_api_register :: proc(s:^Session,st:^Api_State) {
     })
     api_register(s,st,{name="collab.join",summary="Joins a live session of the open project's repository (sessions of collab.status): builds the host's revision in a temporary project and replaces this editor's project until leaving. Join only if you trust the host and writers to run code on this machine. Returns at once: poll collab.status until phase is Joined.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
     api_register(s,st,{name="collab.leave",summary="Ends the session and returns guests to their own projects.",result=type_info_of(Api_Collab_Status),flags={.Idempotent},run=api_collab_leave})
-    api_register(s,st,{name="collab.invite",summary="Offers the session this editor hosts to a member with a role in its repository (members of collab.status), as a note through the org's server to the member's connected editors: an online member's.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
-    api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, only while the project of its org and repository is open; Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
+    api_register(s,st,{name="collab.invite",summary="Offers the session this editor hosts to a member with a role in its repository (members of collab.status), as a note through the team's server to the member's connected editors: an online member's.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
+    api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, only while the project of its team and repository is open; Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
     api_register(s,st,{name="collab.status",summary="The session this editor hosts or joined, who is in it, and the live sessions of the open project's repository it may join.",result=type_info_of(Api_Collab_Status),flags={.Read_Only},run=api_collab_status})
 }
 
@@ -189,7 +190,7 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     stats:=wire.host_stats(&st.host)
     r.transport={
         connections=stats.connections,
-        relay=remote.live_relay_stats(&st.lu),
+        relay=online.live_relay_stats(&st.lu),
         packets_sent=stats.packets_sent,packets_received=stats.packets_received,
         packets_invalid=stats.packets_invalid,
         handshakes_refused=stats.handshakes_refused,handshakes_dropped=stats.handshakes_dropped,
@@ -197,7 +198,7 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
 }
 
 // The live sessions others host of the open project's repository, as the
-// watch of the team last read them, with the names the org gives their hosts.
+// watch of the team last read them, with the names the team gives their hosts.
 @(private)
 collab_sessions :: proc(s:^Session,out:[]remote.Live_Session) -> int {
     if s.kai==nil || s.kai.team==nil {return 0}
@@ -220,12 +221,12 @@ api_collab_sessions_result :: proc(s:^Session,r:^Api_Collab_Status) {
     r.session_count=n
 }
 
-// The name and device the project's org gives a member key.
+// The name and device the project's team gives a member key.
 @(private)
 collab_member_names :: proc(s:^Session,key:vcs.Key) -> (name,device:string) {
     link,linked:=collab_link(s)
     if !linked {return}
-    o,_,e:=remote.team_org(&s.kai.team.team,link.org)
+    o,_,e:=remote.machine_team(&s.kai.team.machine,link.team)
     if e!=.None {return}
     for m in o.members {
         if m.key==key {return m.name,m.device}
@@ -248,12 +249,12 @@ api_collab_join :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Collab_Join_Params)
     host:=base.text_get(params.host[:])
     name:=base.text_get(params.name[:])
-    org_name:=strings.trim_space(base.text_get(params.org[:]))
+    team_name:=strings.trim_space(base.text_get(params.team[:]))
     repo_name:=strings.trim_space(base.text_get(params.repository[:]))
     folder:=strings.trim_space(base.text_get(params.folder[:]))
-    if org_name!="" || repo_name!="" {
-        if org_name=="" || repo_name=="" {
-            api.call_fail(call,api.INVALID_PARAMS,"give both org and repository when joining another project")
+    if team_name!="" || repo_name!="" {
+        if team_name=="" || repo_name=="" {
+            api.call_fail(call,api.INVALID_PARAMS,"give both team and repository when joining another project")
             return
         }
         t,why:=kai_team_of(s)
@@ -261,27 +262,27 @@ api_collab_join :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.SERVER_ERROR,why)
             return
         }
-        org,oe:=ka.org_find(t,org_name)
+        team,oe:=ka.team_find(t,team_name)
         if oe!=.None {
             api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(oe))
             return
         }
-        repo,re:=ka.repo_find(t,org,repo_name)
+        repo,re:=ka.repo_find(t,team,repo_name)
         if re!=.None {
             api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(re))
             return
         }
         link,linked:=collab_link(s)
-        same:=linked && link.org==org && link.repo==repo.id
+        same:=linked && link.team==team && link.repo==repo.id
         local_root,clone_folder:string
         if !same {
-            local_root,clone_folder=collab_project_join_target(s,t,org,repo.id,repo.name,folder)
+            local_root,clone_folder=collab_project_join_target(s,t,team,repo.id,repo.name,folder)
             if local_root=="" && clone_folder=="" {
                 api.call_fail(call,api.SERVER_ERROR,"choose a folder to pull this repository into")
                 return
             }
         }
-        if error:=collab_join_link(s,{org=org,repo=repo.id},host,name,local_root=local_root,clone_folder=clone_folder,same_project=same);error!=.None {
+        if error:=collab_join_link(s,{team=team,repo=repo.id},host,name,local_root=local_root,clone_folder=clone_folder,same_project=same);error!=.None {
             api.call_fail(call,api.SERVER_ERROR,collab_error_text(error))
             return
         }
@@ -500,9 +501,9 @@ share_build :: proc(s:^Session) {
         case:
             c.error=.None
             #partial switch st.phase {
-            case .Connecting: ui.label(ctx,"Asking the org's server...",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
+            case .Connecting: ui.label(ctx,"Asking the team's server...",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             case .Updating:
-                message:="Backing up the working copy..." if st.role==.Host else "Bringing the host's change..."
+                message:="Backing up the working copy..." if st.role==.Host else "Bringing the host's commit..."
                 ui.label(ctx,message,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             case .Syncing:    ui.label(ctx,"Receiving the scene...",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             case .Ended:

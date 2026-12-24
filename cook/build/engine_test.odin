@@ -64,7 +64,8 @@ a_package_of_the_engine_imports_only_the_ones_before_it :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
     for index in 0..<ENGINE_PACKAGE_COUNT {
-        for file in engine_sources(root,{engine_package(index)}) {
+        // The files a package only loads or hashes are not compiled in it.
+        for file in engine_sources(root,{engine_package(index)},listed_only=true) {
             data,error:=os.read_entire_file(file,context.temp_allocator)
             if !testing.expect(t,error==nil,file) {continue}
             rest:=string(data)

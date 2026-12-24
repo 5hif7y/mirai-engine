@@ -102,6 +102,7 @@ fixture_init :: proc(t:^testing.T,f:^Fixture,name:string,kind:=terrain.Source_Ki
 
 @(private="file")
 fixture_destroy :: proc(f:^Fixture) {
+    host.app_content_destroy(&f.app)
     host.assets_destroy(&f.assets);asset.types_destroy(&f.types)
 }
 
@@ -109,7 +110,8 @@ fixture_destroy :: proc(f:^Fixture) {
 // sources and applies the requests of a tick that is not routed.
 @(private="file")
 end_update :: proc(e:^End,f:^Fixture) {
-    terrain.test_step(&e.ground,core.commands(&e.w,test_world_info(&e.w)),&e.resident,&f.app,&e.problems)
+    terrain.test_step(&e.ground,core.commands(&e.w,test_world_info(&e.w)),&e.resident,&f.app,&e.problems,time={playing=true})
+    terrain.terrain_flush(&e.resident,&f.assets,&e.problems)
     test_world_settle(&e.w)
 }
 

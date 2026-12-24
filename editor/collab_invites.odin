@@ -16,18 +16,18 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
 
-// Invitations to a session between the members of the project's Kai org. A
+// Invitations to a session between the members of the project's Kai team. A
 // host offers its session to a member with a role in its repository with one
-// click: a note through the org's server (remote.note), which reaches the
-// member's editors that watch the org (kai_watch.odin) and which this editor
+// click: a note through the team's server (remote.note), which reaches the
+// member's editors that watch the team (kai_watch.odin) and which this editor
 // takes each frame into its own list, shown in the Session popup with a dot
 // on the button while one waits. Accept joins the session of the note's
 // sender; Decline tells the host and drops it; Ignore drops it and tells
-// nobody. The server passes notes between members of the org alone, and says
+// nobody. The server passes notes between members of the team alone, and says
 // how many editors of the member took one. The members listed are those the
 // server says have a role of their own in the repository, online first: an
-// editor of theirs watches the org now (kai_watch_presence), so an invitation
-// reaches it. An invitation is accepted only in the project of its org and
+// editor of theirs watches the team now (kai_watch_presence), so an invitation
+// reaches it. An invitation is accepted only in the project of its team and
 // repository, never into another one open by then.
 
 COLLAB_INVITES :: 8  // invitations kept; a newer one past it replaces the oldest
@@ -39,12 +39,12 @@ Collab_Answer :: enum u8 {Accept,Decline,Ignore}
 // decline of an offer.
 Collab_Kind :: enum u8 {Offer=1,Decline=2}
 
-// A note between members, as it came: from and org as the server said them,
-// the names as the org names them.
+// A note between members, as it came: from and team as the server said them,
+// the names as the team names them.
 Collab_Note :: struct {
     kind:Collab_Kind,
     from:vcs.Key,
-    org:vcs.Org_Id,
+    team:vcs.Team_Id,
     repo:vcs.Repo_Id,
     id:u64,    // the sender's id of the offer; a decline names the offer's
     name:[vcs.NAME_MAX]u8, // of the sender
@@ -53,10 +53,10 @@ Collab_Note :: struct {
     repo_name_len:int,
 }
 
-// A member of the project's org who may be offered a session.
+// A member of the project's team who may be offered a session.
 Collab_Member :: struct {
     key:vcs.Key,
-    online:bool, // an editor of theirs watches the org now
+    online:bool, // an editor of theirs watches the team now
     name:[vcs.NAME_MAX]u8,
     name_len:int,
     device:[vcs.NAME_MAX]u8,
@@ -73,7 +73,7 @@ Collab_Invited :: struct {
 Collab_Invites :: struct {
     incoming:[COLLAB_INVITES]Collab_Note, // offers to this editor, oldest first, one per sender
     incoming_count:int,
-    members:[COLLAB_MEMBERS]Collab_Member, // of the project's org, but this machine
+    members:[COLLAB_MEMBERS]Collab_Member, // of the project's team, but this machine
     member_count:int,
     invited:[COLLAB_MEMBERS]Collab_Invited, // made in the host's session open now
     invited_count:int,
@@ -95,12 +95,12 @@ collab_note_bytes :: proc(buffer:[]u8,kind:Collab_Kind,repo:vcs.Repo_Id,id:u64) 
     return buffer[:COLLAB_NOTE_BYTES]
 }
 
-// Reads the bytes of a note from a member of org: false for bytes that are
+// Reads the bytes of a note from a member of team: false for bytes that are
 // none. The names are the caller's.
-collab_note_read :: proc(bytes:[]u8,org:vcs.Org_Id,from:vcs.Key,out:^Collab_Note) -> bool {
+collab_note_read :: proc(bytes:[]u8,team:vcs.Team_Id,from:vcs.Key,out:^Collab_Note) -> bool {
     if len(bytes)!=COLLAB_NOTE_BYTES {return false}
     if bytes[0]!=u8(Collab_Kind.Offer) && bytes[0]!=u8(Collab_Kind.Decline) {return false}
-    out^={kind=Collab_Kind(bytes[0]),from=from,org=org}
+    out^={kind=Collab_Kind(bytes[0]),from=from,team=team}
     copy(out.repo[:],bytes[1:])
     out.id,_=endian.get_u64(bytes[1+size_of(vcs.Repo_Id):],.Little)
     return true
@@ -150,15 +150,15 @@ collab_invited_of :: proc(inv:^Collab_Invites,key:vcs.Key) -> ^Collab_Invited {
     return nil
 }
 
-// The org and repository of the open project, when its workspace is one of an org.
+// The team and repository of the open project, when its workspace is one of a team.
 @(private)
 collab_link :: proc(s:^Session) -> (link:remote.Link,ok:bool) {
-    if s.kai==nil || s.kai.team==nil || s.kai.team.view.org<0 || s.kai.state==nil {return}
+    if s.kai==nil || s.kai.team==nil || s.kai.team.view.team<0 || s.kai.state==nil {return}
     return s.kai.team.view.link,true
 }
 
 // Each frame: the notes the watch of the team took, and the members of the
-// project's org once the team's view moved.
+// project's team once the team's view moved.
 collab_invites_poll :: proc(s:^Session) {
     c:=collab_of(s)
     if c==nil {return}
@@ -174,9 +174,9 @@ collab_invites_poll :: proc(s:^Session) {
         notes:=make([dynamic]Collab_Note,0,n,context.temp_allocator)
         for &x in taken[:n] {
             note:Collab_Note
-            if !collab_note_read(x.bytes[:x.length],x.org,x.from,&note) {continue}
-            // A note names its sender and repository as the org lists them, or it is dropped.
-            o,_,e:=remote.team_org(&t.team,x.org)
+            if !collab_note_read(x.bytes[:x.length],x.team,x.from,&note) {continue}
+            // A note names its sender and repository as the team lists them, or it is dropped.
+            o,_,e:=remote.machine_team(&t.machine,x.team)
             if e!=.None {continue}
             listed:=false
             for m in o.members {
@@ -202,8 +202,8 @@ collab_invites_poll :: proc(s:^Session) {
     inv.moved,inv.link,inv.read=t.moved,link,true
     presence:[KAI_PRESENCE]remote.Presence
     n:=kai_watch_presence(&t.watch,link,presence[:])
-    o,_,_:=remote.team_org(&t.team,link.org)
-    collab_members_set(inv,presence[:n],o.members[:],t.team.identity.key)
+    o,_,_:=remote.machine_team(&t.machine,link.team)
+    collab_members_set(inv,presence[:n],o.members[:],t.machine.identity.key)
 }
 
 // The members to offer a session to: those of presence, as the server lists
@@ -228,37 +228,37 @@ collab_members_set :: proc(inv:^Collab_Invites,presence:[]remote.Presence,member
 
 // Whether the invitation n may be accepted in the project open now, of link:
 // "" or why not. A session joins the open project's repository, so one of
-// another org or repository would stand that project on a change of another.
+// another team or repository would stand that project on a commit of another.
 collab_invite_fits :: proc(n:^Collab_Note,link:remote.Link,linked:bool) -> string {
-    if linked && link.org==n.org && link.repo==n.repo {return ""}
+    if linked && link.team==n.team && link.repo==n.repo {return ""}
     repo:=string(n.repo_name[:n.repo_name_len])
     if repo=="" {repo="its repository"}
     return fmt.tprintf("This invitation is to %s: open that project, then accept",repo)
 }
 
-// Whether this editor has an open Kai team in n.org and can pull or join n.repo directly.
+// Whether this editor has an open Kai team in n.team and can pull or join n.repo directly.
 collab_invite_can_pull :: proc(s:^Session,n:^Collab_Note) -> bool {
     if s==nil || s.store.root=="" || s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {return false}
-    _, _, err:=remote.team_org(&s.kai.team.team,n.org)
+    _, _, err:=remote.machine_team(&s.kai.team.machine,n.team)
     return err==.None
 }
 
 // Searches known local projects (open project, recent projects, and the
-// default projects folder) for a Kai workspace linked to (org, repo).
-collab_local_project_find :: proc(s:^Session,t:^remote.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,repo_name:="",location:="") -> (folder:string,found:bool) {
+// default projects folder) for a Kai workspace linked to (team, repo).
+collab_local_project_find :: proc(s:^Session,t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,repo_name:="",location:="") -> (folder:string,found:bool) {
     if s==nil || t==nil || s.store.root=="" {return}
-    matches :: proc(s:^Session,t:^remote.Team,dir:string,org:vcs.Org_Id,repo:vcs.Repo_Id) -> bool {
+    matches :: proc(s:^Session,t:^remote.Machine,dir:string,team:vcs.Team_Id,repo:vcs.Repo_Id) -> bool {
         if dir=="" || !ka.project_exists(dir) {return false}
         local,_,_,_,ok:=vcs.workspace_working_info(&s.store,dir)
         if !ok {return false}
-        l,linked:=remote.team_link_of(t,local)
-        return linked && l.org==org && l.repo==repo
+        l,linked:=remote.machine_link_of(t,local)
+        return linked && l.team==team && l.repo==repo
     }
-    if matches(s,t,s.project_root,org,repo) {return s.project_root,true}
+    if matches(s,t,s.project_root,team,repo) {return s.project_root,true}
     if s.projects!=nil {
         for i in 0..<project.recent_count(&s.projects.recent) {
             path:=base.text_get(s.projects.recent.projects[i].path[:])
-            if matches(s,t,path,org,repo) {return strings.clone(path,context.temp_allocator),true}
+            if matches(s,t,path,team,repo) {return strings.clone(path,context.temp_allocator),true}
         }
     }
     base_dir:=location
@@ -273,31 +273,31 @@ collab_local_project_find :: proc(s:^Session,t:^remote.Team,org:vcs.Org_Id,repo:
     }
     if base_dir!="" && repo_name!="" && vcs.repo_name_valid(repo_name) {
         candidate:=project.path(base_dir,repo_name,allocator=context.temp_allocator)
-        if matches(s,t,candidate,org,repo) {return candidate,true}
+        if matches(s,t,candidate,team,repo) {return candidate,true}
         for n in 2..=64 {
             alt:=project.path(base_dir,fmt.tprintf("%s-%d",repo_name,n),allocator=context.temp_allocator)
-            if matches(s,t,alt,org,repo) {return alt,true}
+            if matches(s,t,alt,team,repo) {return alt,true}
         }
     }
     return "",false
 }
 
-// Resolves where (org, repo) lives locally, or where it should be cloned if absent.
-collab_project_join_target :: proc(s:^Session,t:^remote.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,repo_name:string,explicit_folder:="") -> (local_root,clone_folder:string) {
+// Resolves where (team, repo) lives locally, or where it should be cloned if absent.
+collab_project_join_target :: proc(s:^Session,t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,repo_name:string,explicit_folder:="") -> (local_root,clone_folder:string) {
     if explicit_folder!="" {
         folder:=project.path_absolute(explicit_folder,context.temp_allocator)
         if ka.project_exists(folder) {
             if local,_,_,_,ok:=vcs.workspace_working_info(&s.store,folder);ok {
-                if l,linked:=remote.team_link_of(t,local);linked && l.org==org && l.repo==repo {
+                if l,linked:=remote.machine_link_of(t,local);linked && l.team==team && l.repo==repo {
                     return folder,""
                 }
             }
         }
         return "",folder
     }
-    if existing,found:=collab_local_project_find(s,t,org,repo,repo_name);found {return existing,""}
+    if existing,found:=collab_local_project_find(s,t,team,repo,repo_name);found {return existing,""}
     if s.projects!=nil && s.projects.location_length==0 {projects_location_default(s.projects)}
-    if picked:=kai_clone_folder(s,org,repo,repo_name);picked!="" {return "",picked}
+    if picked:=kai_clone_folder(s,team,repo,repo_name);picked!="" {return "",picked}
     if home,err:=os.user_home_dir(context.temp_allocator);err==nil && repo_name!="" && vcs.repo_name_valid(repo_name) {
         base_dir:=project.path(home,"Mirai",allocator=context.temp_allocator)
         candidate:=project.path(base_dir,repo_name,allocator=context.temp_allocator)
@@ -312,14 +312,14 @@ collab_project_join_target :: proc(s:^Session,t:^remote.Team,org:vcs.Org_Id,repo
 }
 
 // The request that sends a note to the member key through the server of
-// link's org, off the frames (kai_requests.odin); its bytes are temporary.
+// link's team, off the frames (kai_requests.odin); its bytes are temporary.
 @(private)
 collab_note_params :: proc(key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64) -> Kai_Request_Params {
     buffer:=make([]u8,COLLAB_NOTE_BYTES,context.temp_allocator)
-    return {kind=.Note,org=link.org,key=key,note=collab_note_bytes(buffer,kind,link.repo,id),offer=kind==.Offer?id:0}
+    return {kind=.Note,team=link.team,key=key,note=collab_note_bytes(buffer,kind,link.repo,id),offer=kind==.Offer?id:0}
 }
 
-// Offers the host's session to the member key: "" once the org's server is
+// Offers the host's session to the member key: "" once the team's server is
 // asked to carry it, or why not. The member shows as invited once an editor
 // of theirs got it, and a notice says when none did.
 collab_invite_send :: proc(s:^Session,key:vcs.Key) -> string {
@@ -335,7 +335,7 @@ collab_invite_params :: proc(s:^Session,key:vcs.Key) -> (params:Kai_Request_Para
     if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined {return {},"Host a session first"}
     if collab_member_here(st,key) {return {},"This member has already joined"}
     link,linked:=collab_link(s)
-    if !linked {return {},"The project is in no Kai org"}
+    if !linked {return {},"The project is in no Kai team"}
     inv:=&c.invites
     if collab_invited_of(inv,key)==nil && inv.invited_count==COLLAB_MEMBERS {return {},"This session invited as many members as it keeps"}
     id:u64
@@ -380,9 +380,9 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
         if why:=collab_invite_fits(&n,link,linked);why!="" {
             if !collab_invite_can_pull(s,&n) {return why}
             repo_name:=string(n.repo_name[:n.repo_name_len])
-            local_root,clone_folder:=collab_project_join_target(s,&s.kai.team.team,n.org,n.repo,repo_name)
+            local_root,clone_folder:=collab_project_join_target(s,&s.kai.team.machine,n.team,n.repo,repo_name)
             if local_root=="" && clone_folder=="" {return why}
-            if error:=collab_join_link(s,{org=n.org,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,transport=transport);error!=.None {
+            if error:=collab_join_link(s,{team=n.team,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,transport=transport);error!=.None {
                 return collab_error_text(error)
             }
         } else if error:=collab_join(s,host,"",at=at,transport=transport);error!=.None {
@@ -390,7 +390,7 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
         }
     case .Decline:
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
-            kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id),0)
+            kai_request_start(s,collab_note_params(n.from,{team=n.team,repo=n.repo},.Decline,n.id),0)
         }
     case .Ignore:
     }

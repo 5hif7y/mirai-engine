@@ -91,8 +91,8 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   line 1 (`name` = folder, trigger-rich `description`, Map, workflow, invariants, focal
   verification; no changelogs or duplicated parameter lists; one owning skill per concept).
 - `docs/game` (`mirai docs`) never links outside `docs/game`. `docs/` holds
-  [architecture](docs/ARCHITECTURE.md), [workarounds](docs/ODIN_WORKAROUNDS.md), `game/`,
-  `oceanography/` and active `PLAN_*.md`.
+  [architecture](docs/ARCHITECTURE.md), [workarounds](docs/ODIN_WORKAROUNDS.md),
+  [Kai's formats](docs/KAI_FORMAT.md), `game/`, `oceanography/` and active `PLAN_*.md`.
 
 ## Common commands
 
@@ -129,9 +129,9 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 - **Iterate fast.** Run targeted tests or `--failed`; run the touched package once at the end.
   Confirm what renders via `scene.inspect`/`render.inspect_entity`, then hot-edit in one dev session
   (`material.program.edit`, `mirai shaders --project P`, or `mirai build editor`). Live edits write
-  to disk immediately: use Kai by default (`mirai session start --sandbox` or `mirai kai sandbox`
-  in place; `mirai kai workspace add` for a sibling folder), and never `publish` unless the owner
-  asks.
+  to disk immediately: use Kai by default (`mirai session start --sandbox` in
+  place; `mirai kai branch <name> --in <folder>` for a folder of its own), and never `publish`
+  unless the owner asks.
 - **Tests.** Extend existing tests first; one table-driven test per invariant in the owning layer,
   failing without the fix. Keep non-GPU tests in non-GPU files. Never delete a failing test to land;
   report platform-only paths with command and expected output.

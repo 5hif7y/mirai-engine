@@ -322,19 +322,32 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
     return count,status
 }
 
+@(private)
+Bake_File :: struct {using input:host.Content_File,asset:asset.Asset,open:bool}
+
+@(private)
+bake_file :: proc(b:^Navigation_Builds,id:base.Asset_Id,app:^host.App) -> ^Bake_File {
+    open :: proc(f:^Bake_File,worker:int) {
+        defer host.assets_source_free(&f.file)
+        f.open=host.assets_source_open(&f.file,&f.asset)==.None
+    }
+    f:=host.content_file(app,&b.files,id,NAVMESH_KIND,open)
+    return f!=nil && host.content_available(app,&f.ticket)?f:nil
+}
+
 // With only, restore just the paged tiles and zones of those keys.
 @(private)
-bake_load :: proc(n:^Navigation,id:base.Asset_Id,app:^host.App,problems:^core.Problems,
+bake_load :: proc(n:^Navigation,b:^Navigation_Builds,id:base.Asset_Id,app:^host.App,problems:^core.Problems,
                   replaying:bool,only:Bake_Keys=nil) {
     if id=={} || app.assets==nil {return}
     started:=time.tick_now()
-    file:asset.Asset
-    if host.assets_file(app.assets,id,NAVMESH_KIND,&file)!=.None {
+    file:=bake_file(b,id,app)
+    if file==nil {return}
+    if !file.open {
         core.report(problems,core.NONE,"navigation.bake","The .navmesh of the scene cannot be read: the meshes are built from the collision; bake it again with nav.bake")
         return
     }
-    defer asset.asset_close(&file)
-    count,status:=bake_read(n,&file,&app.assets.types,only,problems)
+    count,status:=bake_read(n,&file.asset,&app.assets.types,only,problems)
     // Read once a section or the scene that has it comes: a load counts it.
     if !replaying {
         host.load_asset_done(&app.load_profile,id,.Plugin,host.assets_file_bytes(app.assets,id),time.duration_nanoseconds(time.tick_since(started)),0,status!=.Ok,phase=.Nav_Bake)

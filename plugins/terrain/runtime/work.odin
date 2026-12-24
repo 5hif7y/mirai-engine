@@ -11,13 +11,17 @@ import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 
 // Builds of chunks and readings of pages run in std/jobs. A job reads the
-// live source: whatever changes or frees it (an edit, a reading of its file,
-// a copy of the World over it) waits for the jobs that read it. Each keeps
-// the epoch of the data, the source, the chunk or page and the change it
+// live source through views of its own (Work_Slot.views), which hold where
+// its grids are, not its place in the table of the sources: the table grows
+// and moves under it. Whatever changes or frees a source (an edit, a reading
+// of its file, a copy of the World over it) waits for the jobs that read
+// that one. Each keeps
+// the epoch of the data, the id of the source, the chunk or page and the change it
 // read; a result whose chunk changed meanwhile is let go. A piece that shows
 // is taken once its job ended, nearest first within PUBLISH_VERTICES and
-// PUBLISH_TIME a call, and no call waits for it but for a piece where
-// nothing shows (urgent): what showed there shows meanwhile. What collides
+// PUBLISH_TIME a call: what showed there shows meanwhile. One where nothing
+// shows (urgent) is a job of the frame, taken first; only a call that shows
+// a first view or a jump waits for it (Terrain_Resident.wait). What collides
 // is apart (Ground, Solid): the fixed call that chose it takes it, waiting
 // for its job where the simulation needs it in that tick, so that when it
 // collides does not depend on the threads nor on what shows.
@@ -33,7 +37,7 @@ Work_Kind :: enum u8 {
 Work_Slot :: struct {
     counter:jobs.Counter,
     kind:Work_Kind,
-    urgent:bool,      // taken in the call that made it
+    urgent:bool,      // a job of the frame, in any free slot: a piece where nothing shows, or its pages
     patient:bool,     // Build: a piece shown in its levels (piece_levels) that no call waits for: they are a job of their own after the one that reads the source
     reads:bool,       // its job reads the source: what writes the source waits for it
     background:bool,  // its job runs as a background job (work_slot counts those of builds)
@@ -43,8 +47,11 @@ Work_Slot :: struct {
     system:^jobs.Job_System, // that runs its job; nil: it ran where it was made
     phase:core.Phase, // of the call that made it
     epoch:u32,        // of the data then
-    source:^Source,
-    id:base.Asset_Id,
+    id:base.Asset_Id,  // of its source
+    views:[WORK_VIEWS]Source, // what its job reads: its source, then the ground its Volume joins or the sources across its sides. They share the grids of the live ones
+    reading:[WORK_VIEWS]base.Asset_Id, // the live source of each; none: no view
+    private:bool,      // Solid: views[0] is a copy that reads its own pages (work_solid): nothing waits for its job
+    region:[2][3]int,  // Solid: the samples a private one reads
     owner:core.Entity, // Build: the terrain whose piece it is
     index:int,        // of the chunk or node, or the id of the page in its grid
     version:u32,      // Build: the change of the chunk or node it read; Ground, Solid: the edits of its node (data_edits)
@@ -66,6 +73,8 @@ Work_Slot :: struct {
     allocator:runtime.Allocator,      // of the slot
     timing:Work_Timing,
 }
+
+WORK_VIEWS :: 1+4
 
 // When a job was asked for, began and ended, for what it cost (Terrain_Job_Stats).
 Work_Timing :: struct {asked,began,ended:time.Tick}
@@ -98,7 +107,7 @@ work_zone :: #force_inline proc "contextless" (js:^jobs.Job_System,worker:int,na
 // terrain_update that runs: how long the main thread stood there.
 @(private)
 work_await :: proc(data:^Terrain_Data,js:^jobs.Job_System,counter:^jobs.Counter) {
-    if !jobs.pending(counter) {return}
+    if js==nil || !jobs.pending(counter) {return}
     if data.phase==nil {jobs.wait(js,jobs.OWNER,counter);return}
     start:=time.tick_now()
     jobs.wait(js,jobs.OWNER,counter)
@@ -119,8 +128,11 @@ WORK_BACKGROUND_SHARE :: 4
 // the job system its jobs run on: none for a single thread, where each runs
 // when it is made.
 @(private)
+work_pending :: proc "contextless" (slot:^Work_Slot) -> bool {return slot.system!=nil && jobs.pending(&slot.counter)}
+
+@(private)
 work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runtime.Allocator) -> bool {
-    workers:=jobs.worker_count(job_system)
+    workers:=job_system!=nil?jobs.worker_count(job_system):1
     data.jobs=workers>1?job_system:nil
     if len(data.work)>0 {return true}
     count:=clamp(2*workers,WORK_SLOTS_MIN,WORK_SLOTS_MAX)+GROUND_SLOTS
@@ -129,7 +141,7 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
     slots,no_slots:=make([]^Work_Slot,count,allocator)
     if no_slots!=nil {delete(block,allocator);return false}
     for &slot,at in block {
-        chunk_mesh_init(&slot.mesh,allocator);slot.allocator=allocator
+        chunk_mesh_init(&slot.mesh,workers>1?runtime.heap_allocator():allocator);slot.allocator=allocator
         for i in 0..<4 {slot.border.sides[i]=make([dynamic]u8,allocator);slot.border.corners[i]=make([dynamic]u8,allocator)}
         slot.ground=at>=count-GROUND_SLOTS
         slots[at]=&slot
@@ -141,6 +153,7 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
 @(private)
 work_free :: proc(data:^Terrain_Data) {
     for slot in data.work {
+        if slot.private {source_destroy(&slot.views[0])}
         chunk_mesh_destroy(&slot.mesh)
         phys.collider_tree_free(&slot.tree)
         piece_border_destroy(&slot.border)
@@ -156,25 +169,39 @@ work_free :: proc(data:^Terrain_Data) {
     data.work=nil
 }
 
-// Waits for the jobs that read source, or every one for nil.
+// Whether the job of a slot reads the live source id.
 @(private)
-work_wait :: proc(data:^Terrain_Data,source:^Source) {
+work_reads :: proc "contextless" (slot:^Work_Slot,id:base.Asset_Id) -> bool {
+    if slot.kind==.None {return false}
+    for read in slot.reading {if read==id {return true}}
+    return false
+}
+
+// Waits for the jobs that read the source id, or every one for none.
+@(private)
+work_wait :: proc(data:^Terrain_Data,id:=base.Asset_Id{}) {
     for slot in data.work {
-        if slot.kind==.None || source!=nil && (!slot.reads || slot.source!=source && slot.join.ground!=source && !edges_read(&slot.join,source)) {continue}
+        if slot.kind==.None || id!={} && !(slot.reads && work_reads(slot,id)) {continue}
         work_await(data,data.jobs,&slot.counter)
     }
 }
 
-// Whether a slot holds a job or a result over source, nil for any. reading:
-// only what still reads it.
+// Waits for the jobs of a source that goes, whatever they do, and lets go
+// of what they made of it.
 @(private)
-work_busy :: proc(data:^Terrain_Data,source:^Source,reading:=false) -> bool {
+work_drop :: proc(data:^Terrain_Data,id:base.Asset_Id) {
+    work_wait(data,id)
     for slot in data.work {
-        if slot.kind==.None || !(source==nil || slot.source==source || slot.join.ground==source || edges_read(&slot.join,source)) {continue}
-        // The ground a job read waits in its slot for the call that takes it, and reads nothing by then.
-        if reading && (slot.kind==.Ground || slot.kind==.Solid) && !jobs.pending(&slot.counter) {continue}
-        return true
+        if slot.kind==.None || slot.id!=id {continue}
+        work_await(data,data.jobs,&slot.counter)
+        work_release(slot)
     }
+}
+
+// Whether a slot holds a job or a result.
+@(private)
+work_busy :: proc "contextless" (data:^Terrain_Data) -> bool {
+    for slot in data.work {if slot.kind!=.None {return true}}
     return false
 }
 
@@ -203,7 +230,7 @@ work_slot :: proc(data:^Terrain_Data,urgent,background:bool) -> ^Work_Slot {
         if slot.kind!=.None && !slot.urgent {used+=1}
         // A read that finished since work_due still needs its job for the levels.
         if slot.kind==.Build && slot.background {
-            if jobs.pending(&slot.counter) || slot.patient && slot.reads && slot.ok {running+=1}
+            if work_pending(slot) || slot.patient && slot.reads && slot.ok {running+=1}
         }
     }
     if !urgent && 2*used>=all {return nil}
@@ -247,7 +274,7 @@ work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
     slot.system=data.jobs
     slot.timing.asked=time.tick_now()
     if data.jobs==nil {work_run(slot,jobs.OWNER);return}
-    // What a call waits for is a job of the frame; the rest is taken once it ended.
+    // What a call waits for, or a frame lacks, is a job of the frame.
     frame:=slot.urgent || slot.kind==.Ground
     slot.background=!frame
     jobs.run(data.jobs,jobs.OWNER,.Frame if frame else .Background,work_run,slot,&slot.counter)
@@ -265,27 +292,39 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     }}
     slot.owner=owner
     slot.kind,slot.urgent,slot.phase,slot.epoch,slot.limits=.Build,urgent,phase,data.epoch,limits
-    slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_version(entry,index),key,false
+    slot.index,slot.version,slot.key,slot.ok=index,data_version(entry,index),key,false
     slot.reads=true
     // What a call waits for shows without its levels, and is built again with them (Resident_Chunk.bare).
     slot.patient=!key.preview && piece_levels(&entry.source,&entry.quad,index) && !urgent
-    work_join(data,slot,join,key.join,edges)
+    work_views(data,slot,entry,join,key.join,edges)
     work_start(data,slot)
     return true
 }
 
-// What the job of a slot reads of the joins of its terrain: none without a key of them.
+// The views the job of a slot reads: of its source and, with a key of its
+// joins, of what they read.
 @(private)
-work_join :: proc(data:^Terrain_Data,slot:^Work_Slot,join:^Terrain_Join,key:u64,edges:[4]Edge_Read) {
+work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^Terrain_Join,key:u64,edges:[4]Edge_Read) {
+    slot.id,slot.reading=entry.id,{0=entry.id}
+    slot.views[0]=entry.source
     slot.join={}
     clear(&slot.cuts)
     if join!=nil && key!=0 {
         if join.ground!={} {
-            if ground:=data_find(data,join.ground);ground!=nil && ground.source.kind==.Heightfield {slot.join={ground=&ground.source,offset=join.offset,lift=join.lift}}
+            if ground:=data_find(data,join.ground);ground!=nil && ground.source.kind==.Heightfield {
+                slot.reading[1],slot.views[1]=ground.id,ground.source
+                slot.join={ground=&slot.views[1],offset=join.offset,lift=join.lift}
+            }
         } else {append(&slot.cuts,..join.cuts[:])}
     }
     slot.join.cuts=slot.cuts[:]
-    slot.join.edges=edges
+    // Only a Heightfield has sources across its sides, and it joins no ground.
+    for edge,k in edges {
+        if edge.s==nil {continue}
+        slot.reading[1+k],slot.views[1+k]=edge.id,edge.s^
+        slot.join.edges[k]=edge
+        slot.join.edges[k].s=&slot.views[1+k]
+    }
 }
 
 // The reading of what chunk index of a Heightfield collides with
@@ -295,9 +334,9 @@ work_join :: proc(data:^Terrain_Data,slot:^Work_Slot,join:^Terrain_Join,key:u64,
 work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,phase:core.Phase,join:^Terrain_Join,edges:[4]Edge_Read) {
     slot.owner=owner
     slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Ground,false,false,true,phase,data.epoch
-    slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_edits(entry,index),Chunk_Key{join=key},false
+    slot.index,slot.version,slot.key,slot.ok=index,data_edits(entry,index),Chunk_Key{join=key},false
     slot.due,slot.asked=0,0
-    work_join(data,slot,join,key,edges)
+    work_views(data,slot,entry,join,key,edges)
     work_start(data,slot)
 }
 
@@ -305,21 +344,33 @@ work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:
 // (volume_ground_build) and of its tree at scale, in a slot kept for the
 // ground: volumes_update takes it. now: the call that asks waits for it, a
 // job of the frame; else it reads ahead in the background.
+// private: the job reads the pages of region into a copy of the source that
+// is its own. It may outlive the tick: which pages the World holds, which
+// its ground is read from (ground_probe), does not follow when it ends, and
+// neither an edit nor a World copied over this one waits for it. False
+// without memory for the copy.
 @(private)
-work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,now:bool,scale:[3]f32,phase:core.Phase,join:^Terrain_Join) {
+work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,now:bool,scale:[3]f32,phase:core.Phase,join:^Terrain_Join,private:=false,region:=[2][3]int{}) -> bool {
     slot.owner=owner
     slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Solid,now,false,true,phase,data.epoch
-    slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_edits(entry,index),Chunk_Key{join=key},false
+    slot.index,slot.version,slot.key,slot.ok=index,data_edits(entry,index),Chunk_Key{join=key},false
     slot.due,slot.asked,slot.scale=0,0,scale
-    work_join(data,slot,join,key,{})
+    work_views(data,slot,entry,join,key,{})
     slot.join.coarse=index>=entry.quad.first[1]
+    if private {
+        context.allocator=runtime.heap_allocator()
+        slot.views[0]={}
+        if !source_clone(&slot.views[0],&entry.source) {slot.kind=.None;return false}
+        slot.private,slot.reads,slot.region=true,false,region
+    }
     work_start(data,slot)
+    return true
 }
 
 // The reading of page index of a grid of a source from its block. False
 // without memory for its values.
 @(private)
-work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase) -> bool {
+work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,urgent:=false) -> bool {
     s:=&entry.source
     if slot.read.block==nil && !page_reader_init(&slot.read,slot.allocator) {return false}
     block:Page_Block
@@ -333,16 +384,16 @@ work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Gri
     made:bool
     if slot.page,made=shared_make(u8,count*size,s.allocator);!made {return false}
     slot.band=field_limit(s.info)
-    slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,false,false,true,phase,data.epoch
-    slot.source,slot.id,slot.index,slot.grid,slot.block,slot.file,slot.ok=s,entry.id,index,grid,block,s.file,false
+    slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,urgent,false,true,phase,data.epoch
+    slot.id,slot.reading,slot.index,slot.grid,slot.block,slot.file,slot.ok=entry.id,{0=entry.id},index,grid,block,s.file,false
     work_start(data,slot)
     return true
 }
 
-// Whether a job reads page index of a grid of source.
+// Whether a job reads page index of a grid of the source id.
 @(private)
-work_reading :: proc(data:^Terrain_Data,source:^Source,grid:Grid_Kind,index:int) -> bool {
-    for slot in data.work {if slot.kind==.Page && slot.source==source && slot.grid==grid && slot.index==index {return true}}
+work_reading :: proc(data:^Terrain_Data,id:base.Asset_Id,grid:Grid_Kind,index:int) -> bool {
+    for slot in data.work {if slot.kind==.Page && slot.id==id && slot.grid==grid && slot.index==index {return true}}
     return false
 }
 
@@ -359,7 +410,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
             base.profile_end(zone)
             return
         }
-        s:=slot.source
+        s:=&slot.views[0]
         q:=quad_of(s)
         zone:=work_zone(slot.system,worker,slot.index<q.first[1]?"terrain chunk build":"terrain node build")
         if slot.index<q.first[1] {
@@ -375,12 +426,13 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         }
     case .Ground:
         zone:=work_zone(slot.system,worker,"terrain ground build")
-        slot.ok=chunk_ground_build(slot.source,chunk_coord(slot.source,slot.index),&slot.mesh,slot.join)
+        slot.ok=chunk_ground_build(&slot.views[0],chunk_coord(&slot.views[0],slot.index),&slot.mesh,slot.join)
         base.profile_end(zone)
     case .Solid:
         zone:=work_zone(slot.system,worker,"terrain volume ground build")
-        q:=quad_of(slot.source)
-        slot.ok=volume_ground_build(slot.source,&q,slot.index,&slot.mesh,slot.join)
+        if slot.private && !source_region_read(&slot.views[0],slot.region[0],slot.region[1]) {slot.ok=false;base.profile_end(zone);break}
+        q:=quad_of(&slot.views[0])
+        slot.ok=volume_ground_build(&slot.views[0],&q,slot.index,&slot.mesh,slot.join)
         base.profile_end(zone)
         m:=&slot.mesh.geometry
         if slot.ok && len(m.indices)>0 {
@@ -414,7 +466,8 @@ work_release :: proc(slot:^Work_Slot) {
     phys.collider_tree_free(&slot.tree)
     shared_free(slot.page)
     slot.page=nil
-    slot.kind,slot.source,slot.file=.None,nil,""
+    if slot.private {source_destroy(&slot.views[0])}
+    slot.kind,slot.private,slot.reading,slot.file=.None,false,{},""
     slot.join={}
 }
 
@@ -428,13 +481,10 @@ work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
     // A piece shown in its levels is taken once it ended, and its levels are
     // a job of their own that reads no source: an edit does not wait for them.
     for {
-        if jobs.pending(&slot.counter) {
-            if !slot.urgent {return false}
-            work_await(data,data.jobs,&slot.counter)
-        }
+        if jobs.pending(&slot.counter) {return false}
         if !slot.patient || !slot.reads || !slot.ok {return due}
         // One whose piece changed meanwhile is let go without its levels.
-        if entry:=data_find(data,slot.id);slot.epoch!=data.epoch || entry==nil || &entry.source!=slot.source || data_version(entry,slot.index)!=slot.version {return due}
+        if entry:=data_find(data,slot.id);slot.epoch!=data.epoch || entry==nil || data_version(entry,slot.index)!=slot.version {return due}
         if data.counts!=nil {work_timing_count(&data.counts.builds,slot.timing)}
         slot.reads=false
         work_start(data,slot)

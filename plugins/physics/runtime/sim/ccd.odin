@@ -100,6 +100,7 @@ Toi_Visit :: struct {
     proxy:Proxy,
     sweep,other:Sweep,
     start,end:Transform,
+    middle:Vec3, // where the shape starts: the frame of a hull can be far from it
     best:^f32,
     keep,core:f32,
 }
@@ -109,7 +110,7 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     visit:=(^Toi_Visit)(data)
     // One-sided, as the contacts of meshes: a bullet that starts behind a face goes through it.
     face:=cross(b-a,c-a)
-    if dot(face,visit.start.p-a)<0 {return true}
+    if dot(face,visit.middle-a)<0 {return true}
     points:=[3]Vec3{a,b,c}
     triangle:=Proxy{points[:],0,0}
     out:=continuous_toi(visit.proxy,triangle,visit.sweep,visit.other,
@@ -273,11 +274,16 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                     } else {
                         local_start:=xf_inv_mul(sweep_transform(other_sweep,0),sweep_transform(sweep,0))
                         local_end:=xf_inv_mul(sweep_transform(other_sweep,1),sweep_transform(sweep,1))
-                        radius:=body.max_extent
-                        if other_sweep.q1!=other_sweep.q2 {radius+=2*other_body.max_extent}
-                        local_box:=math.aabb_expand(math.aabb_merge({local_start.p,local_start.p},{local_end.p,local_end.p}),radius)
+                        // The box the shape sweeps, and what an arc of its body leaves out of it.
+                        turn:=conj(local_start.q)*local_end.q
+                        radius:=body.max_extent*max(1-abs(turn.w),0)
+                        if other_sweep.q1!=other_sweep.q2 {radius=body.max_extent+2*other_body.max_extent}
+                        here,there:=shape_aabb_at(w,shape,local_start),shape_aabb_at(w,shape,local_end)
+                        local_box:=math.aabb_expand(math.aabb_merge(here,there),radius+2*LINEAR_SLOP)
+                        middle:Vec3
+                        for point in proxy.points {middle+=point/f32(len(proxy.points))}
                         visit:=Toi_Visit{proxy,sweep,other_sweep,local_start,local_end,
-                                         &local,keep,core}
+                                         xf_point(local_start,middle),&local,keep,core}
                         triangles_visit(w,other,local_box,{},&visit,toi_triangle)
                     }
                     if local<limit {

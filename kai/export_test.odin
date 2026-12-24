@@ -8,28 +8,28 @@ import "mirai:std/base"
 import "mirai:store"
 
 @(test)
-detached_workspaces_freeze_one_revision_even_when_its_change_is_rewritten :: proc(t:^testing.T) {
+detached_workspaces_freeze_one_revision_even_when_its_commit_is_rewritten :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-detach")
     if folder=="" {return}
     s,e:=store.open(path_join(folder,"store"))
     if !testing.expect_value(t,e,store.Error.None) {return}
     defer store.close(&s)
     author:=identity_make()
-    change:=Change{id=random_id(Change_Id),author=author.key}
+    commit:=Commit{id=random_id(Commit_Id),author=author.key}
     revisions:[2]Revision
     for text,i in ([]string{"original","rewritten"}) {
         address,put:=store.put(&s,transmute([]u8)text)
         if !testing.expect_value(t,put,store.Error.None) {return}
         tree,built:=tree_build(&s,[]File{{path="game/a.odin",kind=.File,address=address,size=u64(len(text))}})
         if !testing.expect_value(t,built,Error.None) {return}
-        change.tree=tree
-        revision,written:=change_put(&s,&change,&author)
+        commit.tree=tree
+        revision,written:=commit_put(&s,&commit,&author)
         if !testing.expect_value(t,written,Error.None) {return}
         revisions[i]=revision
     }
     a,b,c:=path_join(folder,"a"),path_join(folder,"b"),path_join(folder,"c")
     for dir in ([]string{a,b,c}) {testing.expect_value(t,os.make_directory(dir),nil)}
-    for bad in ([]string{"../outside",".kai/config",".mirai/kai/state","game//a"}) {
+    for bad in ([]string{"../outside",".kai/workspace",".Kai/config","game/.kai/lock",".mirai/store/LAYOUT","game//a"}) {
         testing.expect_value(t,workspace_detach(&s,revisions[0],a,{{path=bad}}),Error.Invalid_Argument)
     }
     testing.expect_value(t,workspace_detach(&s,revisions[0],a,{{path="assets/main",data=transmute([]u8)string("RAM")}}),Error.None)
@@ -58,7 +58,7 @@ a_tree_exports_once_without_workspace_state_or_links :: proc(t:^testing.T) {
     address,put:=store.put(&s,transmute([]u8)string("hello"))
     if !testing.expect_value(t,put,store.Error.None) {return}
     file:=File{path="game/text",kind=.File,address=address,size=5}
-    for path in ([]string{".MiRAi/kai/workspace",".KAi/config","game/.git/config","unresolved"}) {
+    for path in ([]string{".MiRAi/store/LAYOUT",".kai/workspace",".KAi/config","game/.KAI/lock","game/.git/config","unresolved"}) {
         bad:=file
         bad.path=path
         if path=="unresolved" {bad.kind=.Conflict}
@@ -98,10 +98,10 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
     fresh:=path_join(folder,"new")
     for root in ([]string{old,fresh}) {if !testing.expect_value(t,os.make_directory(root),nil) {return}}
     files:=[4]File{}
-    for path,i in ([]string{"a-b","a/file","changed"}) {files[i]={path,.File,address,u64(len(data))}}
+    for path,i in ([]string{"a-b","a/file","changed"}) {files[i]={path=path,kind=.File,address=address,size=u64(len(data))}}
     small,small_put:=store.put(&s,data[:32])
     if !testing.expect_value(t,small_put,store.Error.None) {return}
-    files[3]={"game/main.odin",.File,small,32}
+    files[3]={path="game/main.odin",kind=.File,address=small,size=32}
     tree,built:=tree_build(&s,files[:])
     if !testing.expect_value(t,built,Error.None) {return}
     source:Tree_Export
@@ -205,12 +205,12 @@ sparse_exports_filter_payloads_and_overlays_before_writing :: proc(t:^testing.T)
     if !testing.expect_value(t,put,store.Error.None) {return}
     paths:=[]string{IGNORE_FILE,"src/a","src/b","src2/a"}
     files:=[4]File{}
-    for path,i in paths {files[i]={path,.File,address,3}}
+    for path,i in paths {files[i]={path=path,kind=.File,address=address,size=3}}
     tree,built:=tree_build(&s,files[:])
     if !testing.expect_value(t,built,Error.None) {return}
     author:=identity_make()
-    change:=Change{id=random_id(Change_Id),tree=tree,author=author.key}
-    revision,written:=change_put(&s,&change,&author)
+    commit:=Commit{id=random_id(Commit_Id),tree=tree,author=author.key}
+    revision,written:=commit_put(&s,&commit,&author)
     if !testing.expect_value(t,written,Error.None) {return}
     for x,i in ([]struct{only,exclude:[]string,want:[5]bool}{
         {nil,nil,{true,true,true,true,true}},
@@ -262,7 +262,7 @@ parallel_exports_fetch_only_selected_misses_once_in_order :: proc(t:^testing.T) 
     for &f,i in files {
         object,put:=store.put(&origin,{u8(i)})
         if !testing.expect_value(t,put,store.Error.None) {return}
-        f={fmt.tprintf("dir/%03d",i),.File,object,1}
+        f={path=fmt.tprintf("dir/%03d",i),kind=.File,address=object,size=1}
     }
     tree,built:=tree_build(&s,files[:])
     if !testing.expect_value(t,built,Error.None) {return}

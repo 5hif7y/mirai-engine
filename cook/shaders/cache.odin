@@ -626,15 +626,15 @@ peaks_write :: proc(peaks:^Peaks,now:time.Time) {
 }
 
 // The cache of the machine store that keeps the stages compiled, for every
-// checkout and project of the machine (cache.entry_put). An entry is named by
-// the digest of what its stage was made from, and one compiled only to be
-// reflected also by REFLECTED, so it is never taken or completed by one that
-// takes code. It holds the stage's entry (STAGE_FILE) and the code of each
-// backend it was compiled for (CODE_FILES), which the entry names by its hash:
-// code that is not what its hash says is a miss. An entry of a digest keeps
-// the code of the backends it has and a later one lacks: a backend compiles
-// the same alone or with the other.
-STAGES_CACHE :: "stages"
+// checkout and project of the machine (cache.entry_put), and that a team shares
+// (Options.cache_source). An entry is the code of one backend, named by the
+// digest of what its stage was made from and the backend (CODE_FILES): a backend
+// compiles the same alone or with the other, so an entry has the same bytes
+// whoever makes it, and one machine's never stands for what it lacks. It holds
+// the stage's entry (STAGE_FILE), which names the code by its hash, and the code:
+// one that is not what its hash says is a miss. A stage compiled only to be
+// reflected has an entry without code (REFLECTED), never taken for code.
+STAGES_CACHE :: "shaders"
 @(private)
 STAGE_FILE :: "stage.json"
 @(private)
@@ -667,71 +667,123 @@ stages_close :: proc(g:^Generation) {
     store.close(&g.store)
 }
 
-// The ref of the entry of a digest for a generation of these backends.
+// The refs of the entries of a digest a generation of these backends takes, in buffer.
 @(private)
-stage_ref :: proc(digest:string,backends:Backends) -> string {
-    return strings.concatenate({digest,REFLECTED if reflected_only(backends) else ""},context.temp_allocator)
+stage_refs :: proc(digest:string,backends:Backends,buffer:^[len(Backend)]string) -> []string {
+    if reflected_only(backends) {
+        buffer[0]=strings.concatenate({digest,REFLECTED},context.temp_allocator)
+        return buffer[:1]
+    }
+    n:=0
+    for backend in backends {
+        buffer[n]=stage_ref(digest,backend)
+        n+=1
+    }
+    return buffer[:n]
 }
 
-// The entry of a digest in the cache, of a generation of backends, and the
-// code it has, each what its hash says; have: the backends it has code of.
-// used, when every backend wanted has code: the entry was read.
 @(private)
-stage_entry_read :: proc(s:^store.Store,digest:string,backends,wanted:Backends,allocator:runtime.Allocator,used:^Stage_Uses=nil) -> (entry:Shader,code:[Backend][]u8,have:Backends,ok:bool) {
-    e:=cache.entry_open(s,STAGES_CACHE,stage_ref(digest,backends),allocator) or_return
-    defer cache.entry_close(&e)
-    text:=cache.entry_read(&e,STAGE_FILE,context.temp_allocator) or_return
-    if serial.text_decode(string(text),&entry,allocator)!="" || !shader_valid(entry) || entry.fingerprint!=digest {return}
+stage_ref :: proc(digest:string,backend:Backend) -> string {
     names:=CODE_FILES
-    hashes:=[Backend]string{.Vulkan=entry.spv_hash,.Metal=entry.msl_hash}
-    for backend in Backend {
-        if hashes[backend]=="" {continue}
-        // Code that is not what its hash says is not had: the other backend's still serves.
-        bytes,read:=cache.entry_read(&e,names[backend],context.temp_allocator)
-        if !read || sha_of(bytes,context.temp_allocator)!=hashes[backend] {continue}
-        code[backend]=bytes
-        have+={backend}
-    }
-    if used!=nil && wanted<=have {
-        sync.guard(&used.lock)
-        cache.entry_used(&e,&used.sets)
-    }
-    return entry,code,have,true
+    return strings.concatenate({digest,".",names[backend]},context.temp_allocator)
 }
 
 // The entry of a digest in the cache with the code of every backend asked
-// for; false otherwise.
+// for, each what its hash says; false otherwise. used: they were read. source
+// is asked for those that are not here.
 @(private)
-cache_stage_read :: proc(s:^store.Store,digest:string,backends:Backends,allocator:=context.allocator,used:^Stage_Uses=nil) -> (entry:Shader,files:[Backend][]u8,ok:bool) {
-    have:Backends
-    entry,files,have=stage_entry_read(s,digest,backends,backends,allocator,used) or_return
-    return entry,files,backends<=have
+cache_stage_read :: proc(s:^store.Store,digest:string,backends:Backends,allocator:=context.allocator,used:^Stage_Uses=nil,source:=cache.Source{}) -> (entry:Shader,files:[Backend][]u8,ok:bool) {
+    buffer:[len(Backend)]string
+    opened:[len(Backend)]cache.Entry
+    defer for &e in opened {cache.entry_close(&e)}
+    refs:=stage_refs(digest,backends,&buffer)
+    names:=CODE_FILES
+    for ref,i in refs {
+        opened[i]=cache.entry_open(s,STAGES_CACHE,ref,context.temp_allocator,source) or_return
+        text:=cache.entry_read(&opened[i],STAGE_FILE,context.temp_allocator) or_return
+        one:Shader
+        if serial.text_decode(string(text),&one,allocator)!="" || !shader_valid(one) || one.fingerprint!=digest {return}
+        if i==0 {entry=one}
+        if reflected_only(backends) {break}
+        for backend in backends {
+            if ref!=stage_ref(digest,backend) {continue}
+            files[backend]=cache.entry_read(&opened[i],names[backend],context.temp_allocator) or_return
+            if sha_of(files[backend],context.temp_allocator)!=(one.spv_hash if backend==.Vulkan else one.msl_hash) {return}
+            switch backend {
+            case .Vulkan: entry.spv,entry.spv_hash=one.spv,one.spv_hash
+            case .Metal: entry.msl,entry.msl_hash,entry.entry=one.msl,one.msl_hash,one.entry
+            }
+        }
+    }
+    if used!=nil {
+        sync.guard(&used.lock)
+        for &e in opened[:len(refs)] {cache.entry_used(&e,&used.sets)}
+    }
+    return entry,files,true
 }
 
-// Stores a stage in the cache, with the code of the backends an entry of its
-// digest has and this one lacks, set at now. A failure only costs a later
-// compilation.
+// Stores a stage in the cache, an entry for each backend, set at now, which
+// source is told of. A failure only costs a later compilation.
 @(private)
-cache_stage_write :: proc(s:^store.Store,shader:Shader,files:[Backend][]u8,backends:Backends,now:Maybe(time.Time)=nil) -> bool {
+cache_stage_write :: proc(s:^store.Store,shader:Shader,files:[Backend][]u8,backends:Backends,now:Maybe(time.Time)=nil,source:=cache.Source{}) -> bool {
     if s==nil || shader.fingerprint=="" {return false}
-    entry:=shader_trim(shader,backends)
-    code:=files
-    if previous,kept,have,found:=stage_entry_read(s,shader.fingerprint,backends,{},context.temp_allocator);found {
-        if .Vulkan in (have-backends) {entry.spv,entry.spv_hash,code[.Vulkan]=previous.spv,previous.spv_hash,kept[.Vulkan]}
-        if .Metal in (have-backends) {entry.msl,entry.msl_hash,entry.entry,code[.Metal]=previous.msl,previous.msl_hash,previous.entry,kept[.Metal]}
+    write :: proc(s:^store.Store,ref:string,shader:Shader,code:[]cache.Entry_File,now:Maybe(time.Time),source:cache.Source) -> bool {
+        // What it is bound against is of the generation, not of its sources.
+        entry:=shader
+        entry.abi=""
+        text:=serial.text_encode(entry,.Pretty,context.temp_allocator) or_return
+        parts:=[2]cache.Entry_File{{STAGE_FILE,text},{}}
+        copy(parts[1:],code)
+        return cache.entry_put(s,STAGES_CACHE,ref,parts[:1+len(code)],now,source)
+    }
+    if reflected_only(backends) {
+        return write(s,strings.concatenate({shader.fingerprint,REFLECTED},context.temp_allocator),shader_trim(shader,{}),nil,now,source)
     }
     names:=CODE_FILES
-    if .Vulkan in backends {entry.spv=names[.Vulkan]}
-    if .Metal in backends {entry.msl=names[.Metal]}
-    text,encoded:=serial.text_encode(entry,.Pretty,context.temp_allocator)
-    if !encoded {return false}
-    parts:=make([dynamic]cache.Entry_File,0,len(Backend)+1,context.temp_allocator)
-    append(&parts,cache.Entry_File{STAGE_FILE,text})
-    hashes:=[Backend]string{.Vulkan=entry.spv_hash,.Metal=entry.msl_hash}
-    for backend in Backend {
-        if hashes[backend]!="" {append(&parts,cache.Entry_File{names[backend],code[backend]})}
+    ok:=true
+    for backend in backends {
+        entry:=shader_trim(shader,{backend})
+        if backend==.Vulkan {entry.spv=names[backend]} else {entry.msl=names[backend]}
+        ok&=write(s,stage_ref(shader.fingerprint,backend),entry,{{names[backend],files[backend]}},now,source)
     }
-    return cache.entry_put(s,STAGES_CACHE,stage_ref(shader.fingerprint,backends),parts[:],now)
+    return ok
+}
+
+// Stages asked of the team in one request.
+@(private)
+STAGES_ASK :: 256
+
+// Takes into the store the stages of the generation it lacks and the team has,
+// asked together in the order they run, so that no job waits on the server: the
+// jobs then read the store alone. What a source that checks gives (cache.Verify)
+// each job asks for itself.
+@(private)
+stages_fetch :: proc(g:^Generation) {
+    if g.source.fetch==nil || g.source.verify!=nil || g.store.state==nil {return}
+    defer g.source.fetch=nil
+    buffer:[store.NAME_MAX]u8
+    namespace:=cache.folder_namespace(STAGES_CACHE,&buffer)
+    asked:=make(map[string]bool,context.temp_allocator)
+    names:=make([dynamic]string,0,STAGES_ASK+len(Backend),context.temp_allocator)
+    status:[STAGES_ASK+len(Backend)]cache.Fetch_Status
+    for at,i in g.order {
+        job:=&g.jobs[at]
+        if job.digest!="" && !(job.has_prior && job.prior.fingerprint==job.digest) {
+            refs:[len(Backend)]string
+            for ref in stage_refs(job.digest,job.backends,&refs) {
+                if ref in asked {continue}
+                asked[ref]=true
+                if _,error:=store.ref_get(&g.store,namespace,ref);error!=.None {append(&names,ref)}
+            }
+        }
+        if len(names)==0 || len(names)<STAGES_ASK && i<len(g.order)-1 {continue}
+        if runner_cancelled(g.runner) {return}
+        status={}
+        g.source.fetch(g.source.user,&g.store,namespace,names[:],status[:len(names)])
+        // A server that does not answer is asked no more.
+        if status[0]==.Failed {return}
+        clear(&names)
+    }
 }
 
 // Marks an entry of the shared cache as used now.

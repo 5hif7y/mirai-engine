@@ -12,7 +12,6 @@ import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
-import wire "mirai:net"
 
 @(private="file")
 Live_Device :: struct {
@@ -26,46 +25,53 @@ live_device :: proc(t:^testing.T,d:^Live_Device,sv:^Server,loc:=#caller_location
     return testing.expect_value(t,remote.session_open(&d.l,server_name(sv,fmt.tprintf("127.0.0.1:%d",sv.port)),d.identity),kai.Error.None,loc)
 }
 
-// An org of ana (its admin) with a public repository, ben a writer, cai a
-// reader, dan a member of no role, and eve, who is in no org.
-@(private)
-Live_Org :: struct {
+// A team of ana (its admin) with a public repository, ben a writer, cai a
+// reader, dan a member of no role, and eve, who is in no team.
+Live_Team :: struct {
     sv:Server,
-    org:kai.Org_Id,
+    team:kai.Team_Id,
     repo:kai.Repo_Id,
     ana,ben,cai,dan,eve:Live_Device,
 }
 
-@(private)
-live_org :: proc(t:^testing.T,x:^Live_Org,name:string,relay:=false,cap:i64=0) -> bool {
+live_team :: proc(t:^testing.T,x:^Live_Team,name:string,relay:=false) -> bool {
     folder:=base.test_folder(t,name)
     why,ok:=server_start(&x.sv,{root=rig_root(folder),host="127.0.0.1",port=-1,open=true,
-                                relay_enabled=relay,pro_relay_quota=cap})
+                                relay_rate=relay?2*RELAY_RATE:0})
     if !testing.expectf(t,ok,"the server starts: %s",why) {return false}
     // Each device is opened once the one before is a member: the server seats few guests of one address.
     if !live_device(t,&x.ana,&x.sv) {return false}
-    x.org,x.repo=kai.random_id(kai.Org_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.org_create(&x.ana.l,x.org,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&x.ana.l,x.org,{id=x.repo,name="demo",access=.Public}),kai.Error.None)
+    x.team,x.repo=kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.team_create(&x.ana.l,x.team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&x.ana.l,x.team,{id=x.repo,name="demo",access=.Public}),kai.Error.None)
     joins:=[]struct{d:^Live_Device,role:kai.Role,name:string}{{&x.ben,.Writer,"ben"},{&x.cai,.Reader,"cai"},{&x.dan,.None,"dan"}}
     for j in joins {
         if !live_device(t,j.d,&x.sv) {return false}
-        secret,e:=remote.invite_make(&x.ana.l,x.org,j.role,j.name,3600)
+        secret,e:=remote.invite_make(&x.ana.l,x.team,j.role,j.name,3600)
         testing.expect_value(t,e,kai.Error.None)
-        _,re:=remote.invite_redeem(&j.d.l,x.org,secret,j.name,"pc")
+        _,re:=remote.invite_redeem(&j.d.l,x.team,secret,j.name,"pc")
         if !testing.expect_value(t,re,kai.Error.None) {return false}
     }
     return live_device(t,&x.eve,&x.sv)
 }
 
-@(private)
-live_org_close :: proc(x:^Live_Org) {
+live_team_close :: proc(x:^Live_Team) {
     for d in ([]^Live_Device{&x.ana,&x.ben,&x.cai,&x.dan,&x.eve}) {remote.session_close(&d.l)}
     server_stop(&x.sv)
 }
 
+live_candidate :: proc(ip:net.IP4_Address,port:int) -> kai.Session_Candidate {
+    return {ip=kai.ip_of(ip),port=u16le(port)}
+}
+
+// Asks for the relay of the introduction l made, as a guest does.
+relay_ask :: proc(l:^remote.Session,team:kai.Team_Id) -> kai.Error {
+    w:=remote.body_make(team)
+    _,e:=remote.send(l,.Session_Relay,&w)
+    return e
+}
+
 // The next event of kind on a watching session, within a few seconds.
-@(private="file")
 live_event :: proc(l:^remote.Session,kind:kai.Event_Kind) -> (event:remote.Event,ok:bool) {
     started:=time.tick_now()
     for time.tick_since(started)<5*time.Second {
@@ -78,43 +84,43 @@ live_event :: proc(l:^remote.Session,kind:kai.Event_Kind) -> (event:remote.Event
 
 @(test)
 session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
-    x:=new(Live_Org)
+    x:=new(Live_Team)
     defer free(x)
-    ok:=live_org(t,x,"kai-live-roles")
-    defer live_org_close(x)
+    ok:=live_team(t,x,"kai-live-roles")
+    defer live_team_close(x)
     if !ok {return}
     revision:=kai.Revision{1=7}
     dh:=[32]u8{0=9}
-    lan:=remote.live_candidate(wire.address_ip4(192,168,1,20,40000))
+    lan:=live_candidate({192,168,1,20},40000)
 
     // A session lives on a watching connection of who writes in the repository.
-    testing.expect_value(t,remote.live_open(&x.ana.l,x.org,x.repo,revision,dh,{lan}),kai.Error.Invalid_Argument)
-    testing.expect_value(t,remote.watch(&x.cai.l,x.org),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&x.cai.l,x.org,x.repo,revision,dh,{lan}),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.watch(&x.ana.l,x.org),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&x.ana.l,x.org,x.repo,revision,dh,{lan}),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&x.ana.l,x.team,x.repo,revision,dh,{lan}),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.watch(&x.cai.l,x.team),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&x.cai.l,x.team,x.repo,revision,dh,{lan}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.watch(&x.ana.l,x.team),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&x.ana.l,x.team,x.repo,revision,dh,{lan}),kai.Error.None)
     if e,seen:=live_event(&x.cai.l,.Sessions);testing.expect(t,seen,"a reader is told a session opened") {
         testing.expect(t,e.repo==x.repo)
     }
 
-    // A reader sees it; a member of no role and who is in no org see nothing, even of a public repository.
-    list,le:=remote.live_list(&x.cai.l,x.org,{})
+    // A reader sees it; a member of no role and who is in no team see nothing, even of a public repository.
+    list,le:=remote.live_list(&x.cai.l,x.team,{})
     testing.expect(t,le==.None && len(list)==1 && list[0].host==x.ana.identity.key && list[0].revision==revision && list[0].repo==x.repo && list[0].dh==dh,"a reader lists the session")
-    list,le=remote.live_list(&x.dan.l,x.org,x.repo)
+    list,le=remote.live_list(&x.dan.l,x.team,x.repo)
     testing.expect(t,le==.None && len(list)==0,"a member of no role lists nothing")
-    _,le=remote.live_list(&x.eve.l,x.org,{})
+    _,le=remote.live_list(&x.eve.l,x.team,{})
     testing.expect_value(t,le,kai.Error.Unauthorized)
-    _,de:=remote.live_join(&x.dan.l,x.org,x.repo,x.ana.identity.key,dh,nil)
+    _,de:=remote.live_join(&x.dan.l,x.team,x.repo,x.ana.identity.key,dh,nil)
     testing.expect_value(t,de,kai.Error.Unauthorized)
-    _,ee:=remote.live_join(&x.eve.l,x.org,x.repo,x.ana.identity.key,dh,nil)
+    _,ee:=remote.live_join(&x.eve.l,x.team,x.repo,x.ana.identity.key,dh,nil)
     testing.expect_value(t,ee,kai.Error.Unauthorized)
-    _,me:=remote.live_join(&x.cai.l,x.org,x.repo,x.ben.identity.key,dh,nil)
+    _,me:=remote.live_join(&x.cai.l,x.team,x.repo,x.ben.identity.key,dh,nil)
     testing.expect_value(t,me,kai.Error.Missing)
 
     // The reader joins as a reader, and each end is told the other's key and where it is reached.
     guest_dh:=[32]u8{0=5}
-    guest_lan:=remote.live_candidate(wire.address_ip4(192,168,1,30,41000))
-    host,je:=remote.live_join(&x.cai.l,x.org,x.repo,x.ana.identity.key,guest_dh,{guest_lan})
+    guest_lan:=live_candidate({192,168,1,30},41000)
+    host,je:=remote.live_join(&x.cai.l,x.team,x.repo,x.ana.identity.key,guest_dh,{guest_lan})
     if testing.expect_value(t,je,kai.Error.None) {
         testing.expect(t,host.role==.Reader && host.dh==dh && host.revision==revision,"the guest learns its role and the host's key")
         testing.expect(t,host.count>=1 && host.candidates[0]==lan,"both on one address: the host's own network comes first")
@@ -124,102 +130,88 @@ session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
         testing.expect(t,g.key==x.cai.identity.key && g.role==.Reader && g.dh==guest_dh && g.count>=1 && g.candidates[0]==guest_lan,"the host learns the guest's key, role and network")
     }
 
-    // A reader removed from the org lists nothing more.
-    testing.expect_value(t,remote.member_remove(&x.ana.l,x.org,x.cai.identity.key),kai.Error.None)
-    _,le=remote.live_list(&x.cai.l,x.org,{})
+    // A reader removed from the team lists nothing more.
+    testing.expect_value(t,remote.member_remove(&x.ana.l,x.team,x.cai.identity.key),kai.Error.None)
+    _,le=remote.live_list(&x.cai.l,x.team,{})
     testing.expect_value(t,le,kai.Error.Unauthorized)
 
     // The session ends with the host's connection, and who reads the repository is told.
-    testing.expect_value(t,remote.watch(&x.ben.l,x.org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&x.ben.l,x.team),kai.Error.None)
     remote.session_close(&x.ana.l)
     _,seen:=live_event(&x.ben.l,.Sessions)
     testing.expect(t,seen,"a writer is told the session ended")
-    list,le=remote.live_list(&x.ben.l,x.org,x.repo)
+    list,le=remote.live_list(&x.ben.l,x.team,x.repo)
     testing.expect(t,le==.None && len(list)==0,"no session is left")
 }
 
 @(test)
 relay_lives_only_between_the_introduced_guest_and_its_host :: proc(t:^testing.T) {
-    x:=new(Live_Org)
+    x:=new(Live_Team)
     defer free(x)
-    ok:=live_org(t,x,"kai-live-relay",true)
-    defer live_org_close(x)
+    ok:=live_team(t,x,"kai-live-relay",true)
+    defer live_team_close(x)
     if !ok {return}
-    testing.expect_value(t,remote.org_plan_set(&x.ana.l,x.org,.Pro,x.sv.operator),kai.Error.None)
     h,g,other:=&x.ana.l,&x.cai.l,&x.ben.l
-    org:=x.org
+    team:=x.team
     for s in ([]^remote.Session{h,g,other}) {
-        if !testing.expect_value(t,remote.watch(s,org),kai.Error.None) {return}
+        if !testing.expect_value(t,remote.watch(s,team),kai.Error.None) {return}
     }
     gh,hh:=[32]u8{1=5},[32]u8{1=3}
-    if !testing.expect_value(t,remote.live_open(h,org,x.repo,{2=9},hh,nil),kai.Error.None) {return}
-    lu:remote.Live_Udp
-    defer remote.live_relay_close(&lu,g)
-    testing.expect_value(t,remote.live_relay_open(&lu,g,org),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.live_relay_open(&lu,&x.eve.l,org),kai.Error.Unauthorized)
-    _,e:=remote.live_join(g,org,x.repo,x.ana.identity.key,gh,nil)
+    if !testing.expect_value(t,remote.live_open(h,team,x.repo,{2=9},hh,nil),kai.Error.None) {return}
+    testing.expect_value(t,relay_ask(g,team),kai.Error.Unauthorized)
+    testing.expect_value(t,relay_ask(&x.eve.l,team),kai.Error.Unauthorized)
+    _,e:=remote.live_join(g,team,x.repo,x.ana.identity.key,gh,nil)
     if !testing.expect_value(t,e,kai.Error.None) {return}
     active :: proc(sv:^Server) -> (count:int) {
         sync.mutex_guard(&sv.lock)
         for &slot in sv.slots {if slot.live.route.active {count+=1}}
         return
     }
-    packet :: proc(s:^remote.Session,org:kai.Org_Id,to:[32]u8,marker:u8) -> bool {
-        o,dh:=org,to
+    packet :: proc(s:^remote.Session,team:kai.Team_Id,to:[32]u8,marker:u8) -> bool {
+        o,dh:=team,to
         return kai.conn_send(s.c,.Session_Data,{0,0,0,0},o[:],dh[:],{marker})
     }
     // A join by itself carries no data. An unrelated watcher cannot send
-    // as the host, even if it knows both public keys and the org.
+    // as the host, even if it knows both public keys and the team.
     testing.expect_value(t,active(&x.sv),0)
-    testing.expect(t,packet(g,org,hh,1))
-    if !testing.expect_value(t,remote.live_relay_open(&lu,g,org),kai.Error.None) {return}
+    testing.expect(t,packet(g,team,hh,1))
+    if !testing.expect_value(t,relay_ask(g,team),kai.Error.None) {return}
     testing.expect_value(t,active(&x.sv),1)
-    testing.expect(t,packet(other,org,gh,2))
-    testing.expect(t,packet(other,org,hh,3))
-    _,le:=remote.live_list(other,org,x.repo)
+    testing.expect(t,packet(other,team,gh,2))
+    testing.expect(t,packet(other,team,hh,3))
+    _,le:=remote.live_list(other,team,x.repo)
     testing.expect_value(t,le,kai.Error.None)
-    testing.expect(t,packet(g,kai.random_id(kai.Org_Id),hh,4))
-    testing.expect(t,packet(g,org,gh,5))
-    testing.expect(t,packet(g,org,hh,6))
+    testing.expect(t,packet(g,kai.random_id(kai.Team_Id),hh,4))
+    testing.expect(t,packet(g,team,gh,5))
+    testing.expect(t,packet(g,team,hh,6))
     event,seen:=live_event(h,.Session_Data)
     if !testing.expect(t,seen && event.dh==gh && len(event.packet)==1 && event.packet[0]==6) {return}
-    sender:remote.Live_Udp
-    defer remote.live_relay_close(&sender,h)
-    if !testing.expect_value(t,remote.live_relay_deliver(&sender,h,&event),kai.Error.None) {return}
     // A second guest cannot take over an active destination.
-    _,e=remote.live_join(other,org,x.repo,x.ana.identity.key,gh,nil)
+    _,e=remote.live_join(other,team,x.repo,x.ana.identity.key,gh,nil)
     testing.expect_value(t,e,kai.Error.None)
-    blocked:remote.Live_Udp
-    defer remote.live_relay_close(&blocked,other)
-    testing.expect(t,remote.live_relay_open(&blocked,other,org)!=.None && other.refusal==.Busy)
+    testing.expect(t,relay_ask(other,team)!=.None && other.refusal==.Busy)
 
     // A new revision on the same open session keeps its route. Closing and
     // reopening with the same public key cannot resurrect an introduction.
-    testing.expect_value(t,remote.live_open(h,org,x.repo,{2=10},hh,nil),kai.Error.None)
+    testing.expect_value(t,remote.live_open(h,team,x.repo,{2=10},hh,nil),kai.Error.None)
     testing.expect_value(t,active(&x.sv),1)
-    // The last notice queued by the host reaches the guest before shutdown.
-    tr:=remote.live_transport(&sender,{})
-    target,_:=wire.address_relay(remote.live_echo_address(h),gh)
-    testing.expect_value(t,tr.send(tr.data,{{target,{7}}}),1)
-    remote.live_relay_drain(&sender)
-    remote.live_relay_close(&sender,h)
-    testing.expect_value(t,remote.live_close(h,org),kai.Error.None)
+    // What the host sent last reaches the guest though the session closes.
+    testing.expect(t,packet(h,team,gh,7))
+    testing.expect_value(t,remote.live_close(h,team),kai.Error.None)
     testing.expect_value(t,active(&x.sv),0)
     event,seen=live_event(g,.Session_Data)
     testing.expect(t,seen && event.dh==hh && len(event.packet)==1 && event.packet[0]==7)
-    testing.expect_value(t,remote.live_open(h,org,x.repo,{2=10},hh,nil),kai.Error.None)
-    testing.expect_value(t,remote.live_relay_open(&lu,g,org),kai.Error.Unauthorized)
-    _,e=remote.live_join(g,org,x.repo,x.ana.identity.key,gh,nil)
+    testing.expect_value(t,remote.live_open(h,team,x.repo,{2=10},hh,nil),kai.Error.None)
+    testing.expect_value(t,relay_ask(g,team),kai.Error.Unauthorized)
+    _,e=remote.live_join(g,team,x.repo,x.ana.identity.key,gh,nil)
     testing.expect_value(t,e,kai.Error.None)
-    testing.expect_value(t,remote.live_relay_open(&lu,g,org),kai.Error.None)
-    testing.expect_value(t,remote.member_remove(h,org,x.cai.identity.key),kai.Error.None)
+    testing.expect_value(t,relay_ask(g,team),kai.Error.None)
+    testing.expect_value(t,remote.member_remove(h,team,x.cai.identity.key),kai.Error.None)
     testing.expect_value(t,active(&x.sv),0)
-    testing.expect_value(t,remote.live_relay_open(&lu,g,org),kai.Error.Unauthorized)
-    remote.live_relay_close(&lu,g)
-    _,e=remote.live_join(other,org,x.repo,x.ana.identity.key,gh,nil)
+    testing.expect_value(t,relay_ask(g,team),kai.Error.Unauthorized)
+    _,e=remote.live_join(other,team,x.repo,x.ana.identity.key,gh,nil)
     testing.expect_value(t,e,kai.Error.None)
-    if !testing.expect_value(t,remote.live_relay_open(&lu,other,org),kai.Error.None) {return}
-    remote.live_relay_close(&lu,other)
+    if !testing.expect_value(t,relay_ask(other,team),kai.Error.None) {return}
     remote.session_close(other)
     if testing.expect(t,presence_event(h,x.ben.identity.key)) {
         testing.expect_value(t,active(&x.sv),0)
@@ -230,10 +222,12 @@ relay_lives_only_between_the_introduced_guest_and_its_host :: proc(t:^testing.T)
 relay_limits_bound_bursts_and_preserve_watch_control_events :: proc(t:^testing.T) {
     now:=time.tick_now()
     for size in ([]int{1,512,1024}) {
+        sv:Server
+        sv.options.relay_rate=64*RELAY_RATE // one route alone takes no more than its own limits
         due:time.Tick
-        for _ in 0..<RELAY_BURST/max(512,size) {testing.expect(t,relay_take(&due,now,size))}
-        testing.expect(t,!relay_take(&due,now,size))
-        testing.expect(t,relay_take(&due,time.tick_add(now,time.Second),size))
+        for _ in 0..<RELAY_BURST/max(512,size) {testing.expect(t,relay_take(&sv,&due,now,size))}
+        testing.expect(t,!relay_take(&sv,&due,now,size))
+        testing.expect(t,relay_take(&sv,&due,time.tick_add(now,time.Second),size))
     }
     ob:=new(Outbox)
     defer free(ob)
@@ -242,13 +236,13 @@ relay_limits_bound_bursts_and_preserve_watch_control_events :: proc(t:^testing.T
     packet:[kai.SESSION_PACKET]u8
     for _ in 0..<200 {event_put(&slot,{},.Session_Data,packet[:])}
     testing.expect(t,slot.watching && ob.used>0 && ob.used<=OUTBOX_BYTES/2)
-    testing.expect(t,event_put(&slot,{},.Org))
+    testing.expect(t,event_put(&slot,{},.Team))
 }
 
-// The connections of key that watch the org, as presence lists them to l; -1 when it lists no key.
+// The connections of key that watch the team, as presence lists them to l; -1 when it lists no key.
 @(private="file")
-online :: proc(t:^testing.T,l:^remote.Session,x:^Live_Org,key:kai.Key,loc:=#caller_location) -> int {
-    list,e:=remote.presence(l,x.org,x.repo)
+online :: proc(t:^testing.T,l:^remote.Session,x:^Live_Team,key:kai.Key,loc:=#caller_location) -> int {
+    list,e:=remote.presence(l,x.team,x.repo)
     if !testing.expect_value(t,e,kai.Error.None,loc) {return -1}
     for p in list {
         if p.key==key {return int(p.connections)}
@@ -270,33 +264,33 @@ presence_event :: proc(l:^remote.Session,key:kai.Key) -> bool {
 
 @(test)
 presence_follows_every_connection_of_a_device_and_roles_in_the_repository :: proc(t:^testing.T) {
-    x:=new(Live_Org)
+    x:=new(Live_Team)
     defer free(x)
-    ok:=live_org(t,x,"kai-live-presence")
-    defer live_org_close(x)
+    ok:=live_team(t,x,"kai-live-presence")
+    defer live_team_close(x)
     if !ok {return}
-    testing.expect_value(t,remote.watch(&x.cai.l,x.org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&x.cai.l,x.team),kai.Error.None)
 
     // Who has a role of its own in the repository is listed, offline until it watches; nobody else asks.
     testing.expect_value(t,online(t,&x.cai.l,x,x.ana.identity.key),0)
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),0)
     testing.expect_value(t,online(t,&x.cai.l,x,x.dan.identity.key),-1)
     testing.expect_value(t,online(t,&x.cai.l,x,x.cai.identity.key),-1)
-    _,de:=remote.presence(&x.dan.l,x.org,x.repo)
+    _,de:=remote.presence(&x.dan.l,x.team,x.repo)
     testing.expect_value(t,de,kai.Error.Unauthorized)
-    _,ee:=remote.presence(&x.eve.l,x.org,x.repo)
+    _,ee:=remote.presence(&x.eve.l,x.team,x.repo)
     testing.expect_value(t,ee,kai.Error.Unauthorized)
-    _,ze:=remote.presence(&x.cai.l,x.org,{})
+    _,ze:=remote.presence(&x.cai.l,x.team,{})
     testing.expect_value(t,ze,kai.Error.Invalid_Argument)
 
     // A device is online from its first watching connection to its last.
     second:remote.Session
     defer remote.session_close(&second)
     testing.expect_value(t,remote.session_open(&second,server_name(&x.sv,fmt.tprintf("127.0.0.1:%d",x.sv.port)),x.ben.identity),kai.Error.None)
-    testing.expect_value(t,remote.watch(&x.ben.l,x.org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&x.ben.l,x.team),kai.Error.None)
     testing.expect(t,presence_event(&x.cai.l,x.ben.identity.key),"a watcher is told the device went online")
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),1)
-    testing.expect_value(t,remote.watch(&second,x.org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&second,x.team),kai.Error.None)
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),2)
     remote.session_close(&x.ben.l)
     for k:=0;k<100 && online(t,&x.cai.l,x,x.ben.identity.key)!=1;k+=1 {time.sleep(10*time.Millisecond)}
@@ -307,23 +301,23 @@ presence_follows_every_connection_of_a_device_and_roles_in_the_repository :: pro
 
     // It comes back online as it connects again.
     if !live_device_again(t,&x.ben,&x.sv) {return}
-    testing.expect_value(t,remote.watch(&x.ben.l,x.org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&x.ben.l,x.team),kai.Error.None)
     testing.expect(t,presence_event(&x.cai.l,x.ben.identity.key),"a device that connects again is online")
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),1)
 
-    // A role of its own in the repository lists a member of no role in the org, who may then be sent a note; a role
+    // A role of its own in the repository lists a member of no role in the team, who may then be sent a note; a role
     // the repository takes away leaves it out.
-    testing.expect_value(t,remote.watch(&x.dan.l,x.org),kai.Error.None)
-    _,ne:=remote.note(&x.cai.l,x.org,x.dan.identity.key,{1})
+    testing.expect_value(t,remote.watch(&x.dan.l,x.team),kai.Error.None)
+    _,ne:=remote.note(&x.cai.l,x.team,x.dan.identity.key,{1})
     testing.expect_value(t,ne,kai.Error.Unauthorized)
     roles:=make([dynamic]authority.Repo_Role,context.temp_allocator)
     append(&roles,authority.Repo_Role{x.dan.identity.key,.Writer})
-    testing.expect_value(t,remote.repo_set(&x.ana.l,x.org,{id=x.repo,name="demo",access=.Public,roles=roles}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&x.ana.l,x.team,{id=x.repo,name="demo",access=.Public,roles=roles}),kai.Error.None)
     testing.expect_value(t,online(t,&x.cai.l,x,x.dan.identity.key),1)
-    delivered,ne2:=remote.note(&x.cai.l,x.org,x.dan.identity.key,{1})
+    delivered,ne2:=remote.note(&x.cai.l,x.team,x.dan.identity.key,{1})
     testing.expect(t,ne2==.None && delivered==1,"a member who works in a repository of the sender takes its note")
     testing.expect_value(t,online(t,&x.dan.l,x,x.cai.identity.key),1)
-    testing.expect_value(t,remote.member_set(&x.ana.l,x.org,{key=x.ben.identity.key,role=.None,name="ben",device="pc"}),kai.Error.None)
+    testing.expect_value(t,remote.member_set(&x.ana.l,x.team,{key=x.ben.identity.key,role=.None,name="ben",device="pc"}),kai.Error.None)
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),-1)
 }
 
@@ -345,14 +339,14 @@ echo_ask :: proc(socket:net.UDP_Socket,to:net.Endpoint,bytes:[]u8,wait:=300*time
 
 @(test)
 udp_probe_binds_observed_endpoint_and_ignores_unknown_tokens :: proc(t:^testing.T) {
-    x:=new(Live_Org)
+    x:=new(Live_Team)
     defer free(x)
-    ok:=live_org(t,x,"kai-live-echo")
-    defer live_org_close(x)
+    ok:=live_team(t,x,"kai-live-echo")
+    defer live_team_close(x)
     if !ok {return}
-    token,te:=remote.echo_token(&x.ben.l,x.org)
+    token,te:=remote.echo_token(&x.ben.l,x.team)
     if !testing.expect_value(t,te,kai.Error.None) {return}
-    _,oe:=remote.echo_token(&x.eve.l,x.org)
+    _,oe:=remote.echo_token(&x.eve.l,x.team)
     testing.expect_value(t,oe,kai.Error.Unauthorized)
     socket,se:=net.make_bound_udp_socket(net.IP4_Loopback,0)
     if !testing.expect(t,se==nil) {return}
@@ -408,35 +402,6 @@ udp_probe_binds_observed_endpoint_and_ignores_unknown_tokens :: proc(t:^testing.
     _,n=echo_ask(socket,server,probe[:])
     testing.expect_value(t,n,0)
 
-    // The probe of a session's transport hears the echo through the UDP of that session.
-    token,te=remote.echo_token(&x.ben.l,x.org)
-    udp:wire.Udp
-    if !testing.expect(t,wire.udp_open(&udp,wire.address_ip4(127,0,0,1,0))) {return}
-    defer wire.udp_close(&udp)
-    lu:remote.Live_Udp
-    tr:=remote.live_transport(&lu,wire.udp_transport(&udp))
-    Reader :: struct {tr:wire.Transport,stop:bool,other:int}
-    reader:=Reader{tr=tr}
-    th:=thread.create_and_start_with_poly_data(&reader,proc(r:^Reader) {
-        incoming:[4][wire.PACKET_BYTES]u8
-        for !sync.atomic_load(&r.stop) {
-            batch:[4]wire.Datagram
-            for &d,k in batch {d.bytes=incoming[k][:]}
-            sync.atomic_add(&r.other,r.tr.receive(r.tr.data,batch[:]))
-            time.sleep(time.Millisecond)
-        }
-    })
-    echoed:=remote.live_probe(&lu,remote.live_echo_address(&x.ben.l),token)
-    sync.atomic_store(&reader.stop,true)
-    thread.join(th)
-    thread.destroy(th)
-    testing.expect(t,echoed,"the session's transport hears the echo")
-    // A peer sees the punch from the very port the session uses for the echo and handshake.
-    remote.live_punch(&lu,{wire.address_from_endpoint(bound)})
-    punch:[64]u8
-    size,source,err:=net.recv_udp(socket,punch[:])
-    testing.expect(t,err==nil && string(punch[:size])==remote.LIVE_PUNCH && wire.address_from_endpoint(source)==udp.address)
-    testing.expect_value(t,sync.atomic_load(&reader.other),0)
 }
 
 @(test)
@@ -466,10 +431,10 @@ session_requests_and_meetings_refuse_hostile_bytes :: proc(t:^testing.T) {
     testing.expect(t,!remote.live_meet_parse(count,&p),"more candidates than any end has")
 
     // Requests that do not parse end the connection.
-    x:=new(Live_Org)
+    x:=new(Live_Team)
     defer free(x)
-    ok:=live_org(t,x,"kai-live-hostile")
-    defer live_org_close(x)
+    ok:=live_team(t,x,"kai-live-hostile")
+    defer live_team_close(x)
     if !ok {return}
     bodies:=[]struct{kind:kai.Msg,body:[]u8}{
         {.Session_Open,make([]u8,16+16+32+32,context.temp_allocator)},  // no count
@@ -488,42 +453,8 @@ session_requests_and_meetings_refuse_hostile_bytes :: proc(t:^testing.T) {
         head:=[4]u8{1,0,0,0}
         if b.kind==.Session_Data {head[0],b.body[16]=0,1}
         kai.conn_send(d.l.c,b.kind,head[:],b.body)
-        _,_,e:=remote.org_read(&d.l,x.org)
+        _,_,e:=remote.team_read(&d.l,x.team)
         testing.expectf(t,e==.Unreachable,"%v that does not parse ends the connection: %v",b.kind,e)
         remote.session_close(&d.l)
     }
-}
-
-@(test)
-a_reconnected_guest_rejoins_before_resuming_relay_traffic :: proc(t:^testing.T) {
-    x:=new(Live_Org)
-    defer free(x)
-    ok:=live_org(t,x,"kai-watch-resume",true)
-    defer live_org_close(x)
-    if !ok {return}
-    testing.expect_value(t,remote.org_plan_set(&x.ana.l,x.org,.Pro,x.sv.operator),kai.Error.None)
-    host,guest:=&x.ana.l,&x.cai.l
-    org,repo:=x.org,x.repo
-    for s in ([]^remote.Session{host,guest}) {
-        if !testing.expect_value(t,remote.watch(s,org),kai.Error.None) {return}
-    }
-    hh,gh:=[32]u8{0=1},[32]u8{0=2}
-    if !testing.expect_value(t,remote.live_open(host,org,repo,{0=1},hh,nil),kai.Error.None) {return}
-    _,e:=remote.live_join(guest,org,repo,x.ana.identity.key,gh,nil)
-    if !testing.expect_value(t,e,kai.Error.None) {return}
-    lu:remote.Live_Udp
-    defer remote.live_relay_close(&lu,guest)
-    if !testing.expect_value(t,remote.live_relay_open(&lu,guest,org),kai.Error.None) {return}
-    kai.conn_close(guest.c)
-    for {
-        event,err:=remote.event_wait(guest,time.Second,3*time.Second)
-        if !testing.expect_value(t,err,kai.Error.None) {return}
-        if event.lost {break}
-        if !testing.expect(t,event.kind!=.None) {return}
-    }
-    tr:=remote.live_transport(&lu,{})
-    target,_:=wire.address_relay(remote.live_echo_address(guest),hh)
-    testing.expect_value(t,tr.send(tr.data,{{target,{42}}}),1)
-    received,seen:=live_event(host,.Session_Data)
-    testing.expect(t,seen && received.dh==gh && len(received.packet)==1 && received.packet[0]==42)
 }

@@ -5,7 +5,6 @@ import "mirai:core"
 import "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
-import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 
 // What a Volume collides with is apart from what it shows, as for a
@@ -36,8 +35,12 @@ import phys "plugins:physics/runtime"
 // of a body or a simulation source under it, down to that chunk; and what
 // collides and changed (an edit). Of the rest of every Volume the nearest to
 // a simulation source, one every GROUND_TURN ticks, built ahead with the
-// GROUND_AHEAD after it so that the tick of its turn finds it built. A move
-// that finds no slot of Physics_Settings leaves what collides there, and its
+// GROUND_AHEAD after it so that the tick of its turn finds it built. A Volume
+// of a section that is loaded and off (Resident_Owner.held) fills in turns
+// too, before any other move: once the section is on, that call waits only
+// for what is still missing. What is built ahead stays with its job, out of
+// the World, until the call that needs it: which jobs ended decides nothing.
+// A move that finds no slot of Physics_Settings leaves what collides there, and its
 // terrain says so under the simulation. Out of Play nothing simulates: no
 // call waits, and each move is made once it was built.
 
@@ -59,7 +62,7 @@ Volume_Move :: struct {
     kind:Volume_Move_Kind,
     now:bool,  // in this call, which waits for its jobs; else in its turn
     owner,node:u32,
-    far:f32,   // m from the nearest simulation source: the order of the turns
+    far:f32,   // m from the nearest simulation source: the order of the turns, after what fills
 }
 
 // What a target of a move is, as a call asks for it.
@@ -134,9 +137,9 @@ volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entr
     origin:=source_origin(s)
     near:=GROUND_REACH*place.width
     // What a point of the simulation reaches: a body only the ground about it.
-    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,is_source:bool,pass:u32) {
+    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
         far:=near
-        if is_source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
+        if point==.Source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
         low:=(p-origin-far)/place.width
         high:=(p-origin+far)/place.width
         // Not a number, or out of the terrain: no chunk.
@@ -152,8 +155,8 @@ volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entr
             was:=ground.entity!=core.NONE
             marks:=ground_marks(ground,pass)
             found:bit_set[Cover_Mark;u8]
-            if d<=near {found+={.Near,.Chunk,.Within}}
-            if is_source {
+            if d<=near {found+=point==.Resting?{.Chunk,.Within}:{.Near,.Chunk,.Within}}
+            if point==.Source {
                 if place.stream && scene.resident(d/reach,was) {found+={.Chunk}}
                 if d<=place.distance || was && d<=place.distance*LOD_HYSTERESIS {found+={.Within}}
             }
@@ -172,9 +175,12 @@ volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entr
         }}}
     }
     for body in resident.bodies {
-        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,false,pass)
+        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,.Body,pass)
     }
-    for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],true,pass)}
+    for body in resident.resting {
+        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,.Resting,pass)
+    }
+    for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],.Source,pass)}
     // The nodes with something that collides under them.
     for &ground,i in grounds {
         if ground.entity==core.NONE {continue}
@@ -198,7 +204,7 @@ volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entr
         open:=i>=chunks && (!place.stream || .Open in marks^)
         within:=volume_within(&place,s,q,ground,i,pass)
         far:=f32(0)
-        if within && (open || .Under in marks^) {
+        if within && (open || .Under in marks^ || owner.held) {
             low,high:=node_box(s,q,s.coarse.ranges,i)
             far=ground_distance(&place,low,high)*place.scale
         }
@@ -222,7 +228,7 @@ volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entr
             continue
         }
         // Nothing collides here nor under it: this node, the coarsest, in this call.
-        if !volume_empty(ground,entry,i) {append(moves,Volume_Move{.Fill,true,o,u32(i),0})}
+        if !volume_empty(ground,entry,i) {append(moves,Volume_Move{.Fill,!owner.held || .Near in marks^,o,u32(i),far})}
     }
     if !merges {return}
     // What collides under a node that takes its place stays until it does.
@@ -272,6 +278,7 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
 
 @(private)
 volume_move_before :: proc "contextless" (a,b:Volume_Move) -> bool {
+    if (a.kind==.Fill)!=(b.kind==.Fill) {return a.kind==.Fill}
     if a.far!=b.far {return a.far<b.far}
     if a.owner!=b.owner {return a.owner<b.owner}
     return a.node<b.node
@@ -366,7 +373,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     if ground.failed==pass {return .Blocked}
     if slot:=volume_working(data,at.owner.entity,at.source.id,i,edits,ground.wanted);slot!=nil {
         slot.asked=pass
-        if jobs.pending(&slot.counter) {
+        if v.playing || work_pending(slot) {
             if wait {slot.due=pass}
             return .Working
         }
@@ -384,12 +391,20 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
         return .Ready
     }
     slot:=ground_slot(data)
+    scale:=[3]f32{1,1,1}
+    if world,placed:=core.get(v.worlds,at.owner.entity);placed {scale=world.transform.scale}
     if !wait {
         // Without workers a job runs where it is asked for: in Play, in the call of its turn.
         // Completed jobs still own their slots until their result is taken.
         held:=0
         for other in data.work {if other.kind==.Solid {held+=1}}
         if slot==nil || held>=VOLUME_AHEAD_JOBS || v.playing && data.jobs==nil {return .Waits}
+        if v.playing {
+            // The band of a joined Volume reads another source too: in its turn.
+            if ground.wanted!=0 || source_region_cost(s,low,high)>int(data.settings.samples) || !work_solid(data,slot,at.entry,at.source.owner,i,0,false,scale,v.phase,nil,private=true,region={low,high}) {return .Waits}
+            slot.asked=pass
+            return .Working
+        }
     }
     regions:[2]Ground_Region
     regions[0]={at.entry,low,high}
@@ -408,13 +423,8 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
         if !ground_pages(v.c,data,v.resident,region.entry,region.low,region.high,wait,near,v.phase,v.physics,v.problems,terrains,regions[:k+1]) {return wait?.Blocked:.Waits}
     }
     if slot==nil {slot=ground_slot(data)}
-    if slot==nil {
-        // One that builds ahead gives its slot once this call took it.
-        for other in data.work {if other.kind==.Solid && other.due!=pass {other.due=pass;break}}
-        return .Waits
-    }
-    scale:=[3]f32{1,1,1}
-    if world,placed:=core.get(v.worlds,at.owner.entity);placed {scale=world.transform.scale}
+    // Those that build ahead leave some: this call takes what it asked for and goes on (VOLUME_AHEAD_JOBS).
+    if slot==nil {return .Waits}
     work_solid(data,slot,at.entry,at.source.owner,i,ground.wanted,wait,scale,v.phase,&at.source.join)
     slot.asked=pass
     if wait {slot.due=pass}
@@ -429,6 +439,7 @@ volume_set_empty :: proc(resident:^Terrain_Resident,ground:^Ground_Piece,edits:u
         resident_mesh_release(resident,ground.mesh)
         ground.mesh={}
     }
+    resident.marks+=1
     ground.empty,ground.revision,ground.join,ground.failed=true,edits,ground.wanted,0
 }
 
@@ -455,7 +466,7 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
     defer work_release(slot)
     if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
     entry:=data_find(data,slot.id)
-    if slot.epoch!=data.epoch || entry==nil || &entry.source!=slot.source {resident.stats.stale+=1;return}
+    if slot.epoch!=data.epoch || entry==nil {resident.stats.stale+=1;return}
     source:=resident_source_find(resident,slot.id,slot.owner)
     if source==nil || slot.index>=len(source.grounds) {return}
     // The pages it was read from may go.
@@ -465,6 +476,7 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
     // Not again in this call.
     ground.failed=resident.pass
     if !slot.ok {
+        if slot.private {page_unread(v.problems,source_owner(terrains,entry.id),resident.assets,entry.id);return}
         source_memory(v.problems,source_owner(terrains,entry.id),resident.assets,entry.id)
         return
     }
@@ -482,6 +494,7 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
     // Without it the physics builds the tree in the tick that names the mesh.
     phys.collider_tree_give(v.meshes,resident.assets,mesh,slot.scale,&slot.tree)
     resident_mesh_release(resident,ground.mesh)
+    resident.cover_changed=true
     ground.mesh,ground.empty,ground.revision,ground.join,ground.failed=mesh,false,slot.version,slot.key.join,0
     if data.phase!=nil {data.phase.exact+=1}
 }
@@ -582,7 +595,7 @@ volumes_sweep :: proc(v:^Volume_Call) {
     data,resident:=v.data,v.resident
     pass:=resident.pass
     for slot in data.work {
-        if slot.kind!=.Solid || slot.asked==pass || jobs.pending(&slot.counter) {continue}
+        if slot.kind!=.Solid || slot.asked==pass || work_pending(slot) {continue}
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
         resident.stats.stale+=1
         if source:=resident_source_find(resident,slot.id,slot.owner);source!=nil {source.leave=true}

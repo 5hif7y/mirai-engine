@@ -8,6 +8,7 @@ import "core:testing"
 import "core:time"
 import "mirai:asset"
 import "mirai:cook/cache"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
@@ -168,7 +169,7 @@ a_merge_that_breaks_its_kind_conflicts_as_ours :: proc(t:^testing.T) {
     }
 }
 
-// A file two changes edited apart is a conflict the working copy holds: the
+// A file two commits edited apart is a conflict the working copy holds: the
 // status lists it and a resolve its fields, and it resolves by one side
 // whole, field by field, or as it was edited by hand. Each leaves no
 // conflict, and an undo opens it again.
@@ -202,7 +203,7 @@ a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit :: proc(t:^tes
     if !testing.expect_value(t,project_create(&p,root,&s,&types),vcs.Error.None) {return}
     defer project_close(&p)
     w:=&p.workspace
-    origin,_:=new_change(w,nil,"origin",nil)
+    origin,_:=working_new(w,nil,"origin",nil)
     // Ours moves the lamp; theirs moves it elsewhere and brightens it.
     edits:=[2]proc(scene:^asset.Scene){
         proc(scene:^asset.Scene) {
@@ -218,12 +219,12 @@ a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit :: proc(t:^tes
     }
     sides:[2]vcs.Revision
     for edit,k in edits {
-        new_change(w,{origin},"",nil)
+        working_new(w,{origin},"",nil)
         put(t,root,scene_file(t,&types,edit))
-        new_change(w,nil,"",nil,closing="a side")
+        working_new(w,nil,"",nil,closing="a side")
         sides[k],_=revision_find(w,"@-")
     }
-    _,me:=new_change(w,sides[:],"",nil)
+    _,me:=working_new(w,sides[:],"",nil)
     testing.expect_value(t,me,vcs.Error.None)
 
     Case :: struct {name:string,whole:Resolve_Whole,theirs,edited:bool,position:[3]f32,intensity:f32}
@@ -358,4 +359,45 @@ ddc_requires_matching_toolchain_namespace_and_asset_id :: proc(t:^testing.T) {
         testing.expect_value(t,peer_accept(&refs,0,&s,a),ns=="cache-textures")
         testing.expect(t,!peer_accept(&refs,1,&s,a))
     }
+}
+
+// The checkout of a plugin from git the manifest names is git's, as the
+// project's .gitignore says: a workspace over the project tracks the
+// project's own plugins and never that checkout, which each machine makes.
+@(test)
+a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-git-plugins")
+    if folder=="" {return}
+    s,oe:=store.open(strings.concatenate({folder,"/store"},context.temp_allocator))
+    if !testing.expect_value(t,oe,store.Error.None) {return}
+    defer store.close(&s)
+    root:=strings.concatenate({folder,"/game"},context.temp_allocator)
+    m:=project.manifest_default("Game")
+    base.text_set(m.sources[0].name[:],"unreal")
+    base.text_set(m.sources[0].url[:],"https://example.com/unreal.git")
+    base.text_set(m.sources[0].commit[:],"e0509415e4a0e0509415e4a0e0509415e4a0e050")
+    for file in ([?][2]string{
+        {project.PROJECT_FILE,project.manifest_text(&m,context.temp_allocator)},
+        {"assets/readme.txt","the game\n"},
+        {"plugins/unreal/plugin.mirai","{\"name\": \"unreal\"}\n"},
+        {"plugins/unreal/runtime/unreal.odin","package unreal\n"},
+        {"plugins/unreal_tools/plugin.mirai","{\"name\": \"unreal_tools\"}\n"},
+        {"plugins/mine/plugin.mirai","{\"name\": \"mine\"}\n"},
+    }) {
+        path:=strings.concatenate({root,"/",file[0]},context.temp_allocator)
+        _=os.make_directory_all(path[:strings.last_index_byte(path,'/')])
+        testing.expect(t,os.write_entire_file(path,file[1])==nil,file[0])
+    }
+    p:Project
+    if !testing.expect_value(t,project_create(&p,root,&s),vcs.Error.None) {return}
+    defer project_close(&p)
+    w:=&p.workspace
+    c,ce:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
+    if !testing.expect_value(t,ce,vcs.Error.None) {return}
+    files:=make([dynamic]vcs.File,context.temp_allocator)
+    testing.expect_value(t,vcs.tree_files(w.repo.s,c.tree,&files,context.temp_allocator),vcs.Error.None)
+    paths:=make([dynamic]string,context.temp_allocator)
+    for f in files {append(&paths,f.path)}
+    testing.expectf(t,slice.equal(paths[:],[]string{".kaiignore","assets/readme.txt","plugins/mine/plugin.mirai","plugins/unreal_tools/plugin.mirai","project.mirai"}),"the checkout of unreal is left out: %v",paths)
+    testing.expect_value(t,project_title(root),"Game")
 }

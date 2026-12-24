@@ -5,7 +5,6 @@ import "mirai:host"
 import render "mirai:engine/render"
 import "mirai:std/base"
 import "mirai:std/geom"
-import "mirai:std/jobs"
 import mm "mirai:std/math"
 import sim "plugins:physics/runtime/sim"
 
@@ -130,15 +129,14 @@ owned_hulls :: proc(state:^Physics_State,meshes:^Collider_Meshes,app:^host.App,m
     sizes:=make([dynamic]u32,context.temp_allocator)
     decomposed:=false
     if _,_,is_file:=mesh_file_version(app,mesh.mesh);is_file {
-        inline:=jobs.worker_count(&app.jobs)<=1
         file:^Mesh_File
-        if file,waiting=mesh_file_of(meshes,app,inline,mesh.mesh,.Hull,false);waiting || file==nil {return}
+        if file,waiting=mesh_file_of(meshes,app,mesh.mesh,.Hull,false);waiting || file==nil {return}
         if file.pieces {
             append(&points,..file.piece_points[:])
             append(&sizes,..file.piece_sizes[:])
         } else if file.stored==.None {
             whole:^Mesh_File
-            if whole,waiting=mesh_file_of(meshes,app,inline,mesh.mesh,.Hull,true);waiting {return}
+            if whole,waiting=mesh_file_of(meshes,app,mesh.mesh,.Hull,true);waiting {return}
             if whole!=nil && whole.pieces {
                 append(&points,..whole.piece_points[:])
                 append(&sizes,..whole.piece_sizes[:])

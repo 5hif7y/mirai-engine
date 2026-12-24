@@ -321,7 +321,7 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
             for a in 0..<F {
                 kx,kz:=f32(a)*step,f32(b)*step
                 k:=cmath.sqrt(kx*kx+kz*kz)
-                factors.table[b*F+a]=k*(depth>0?cmath.tanh(min(k*depth,20)):1)/f32(M*M)
+                factors.table[b*F+a]=k*(depth>0?math.tanh_det(min(k*depth,20)):1)/f32(M*M)
             }
         }
         factors.depth,factors.cell,factors.made=depth,cell,true

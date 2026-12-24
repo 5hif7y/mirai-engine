@@ -38,6 +38,7 @@ Pcg_Test_World :: struct {
     instances:core.Table(scene.Prefab_Instance),
     members:core.Table(scene.Prefab_Member),
     data:pcg.Pcg_Data,
+    selection:pcg.Pcg_Selection,
     ground:pcg.Pcg_Ground,
     ground_requests:pcg.Pcg_Ground_Requests,
     suppressions:pcg.Pcg_Suppressions,
@@ -128,11 +129,17 @@ runtime_step :: proc(f:^Fixture,frames:=3) {
         places_settle(f)
         at:=volume.Where{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds),splines=core.read(&w.splines)}
         spawner:=scene.Spawner{core.commands(w,test_world_info(w)),&f.assets,&f.problems}
-        pcg.pcg_load(&w.data,core.read(&w.graphs),&f.assets,context.allocator,&f.problems)
+        app:=host.App{assets=&f.assets,allocator=context.allocator}
+        defer host.app_content_destroy(&app)
+        library:pcg.Pcg_Library
+        defer pcg.pcg_library_free(&library)
+        pcg.pcg_load(&w.data,core.read(&w.graphs),&app,&library,&f.problems)
+        host.app_content_adopt(&app)
+        pcg.pcg_load(&w.data,core.read(&w.graphs),&app,&library,&f.problems)
         pcg.pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(f.generated),core.ref(&w.network),spawner,context.allocator)
         test_world_settle(w)
         pcg.pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=.Frame},nil,&f.problems)
-        pcg.pcg_update(f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{},{phase=.Frame},nil,context.allocator,&f.problems)
+        pcg.pcg_update(f.generated,&w.selection,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{},{phase=.Frame},nil,context.allocator,&f.problems)
         pcg.pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,pcg.PCG_SETTINGS_DEFAULT,&f.problems)
     }
 }

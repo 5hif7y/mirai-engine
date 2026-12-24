@@ -102,6 +102,13 @@ address_to_endpoint :: proc "contextless" (address:Address) -> (endpoint:cnet.En
     return {},false
 }
 
+// Starts connecting a non-blocking socket to address (base.socket_connect).
+@(private)
+socket_connect :: proc(socket:cnet.Any_Socket,address:Address) -> bool {
+    endpoint,ok:=address_to_endpoint(address)
+    return ok && base.socket_connect(socket,endpoint,address.zone)
+}
+
 // A datagram of a batch. To send: bytes go to address. To receive: bytes is the buffer to fill, and
 // comes back cut to what arrived from address.
 Datagram :: struct {address:Address,bytes:[]u8}

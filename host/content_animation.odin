@@ -126,6 +126,7 @@ app_content_adopt :: proc(app:^App) {
     c:=app.content
     if c==nil {return}
     c.frame+=1
+    content_jobs_adopt(app,c)
     for &entry in c.animations {
         if entry.load==nil || jobs.pending(&entry.load.counter) {continue}
         content_animation_finish(app,&entry,job=true)

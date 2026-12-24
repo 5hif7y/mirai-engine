@@ -87,20 +87,28 @@ file_inode :: proc(info:os.File_Info) -> u64 {return 0}
 
 // Replaces to with from, retrying briefly while a scanner or reader holds to.
 @(private)
-file_rename :: proc(from,to:string) -> bool {
+file_rename :: proc(from,to:string) -> bool {return file_move(from,to,win.MOVEFILE_REPLACE_EXISTING)==.Done}
+
+// Gives from the name to, unless something has it.
+@(private)
+file_rename_new :: proc(from,to:string) -> Rename_Result {return file_move(from,to,0)}
+
+@(private="file")
+file_move :: proc(from,to:string,flags:win.DWORD) -> Rename_Result {
     a,ea:=base.file_path(from)
     b,eb:=base.file_path(to)
-    if ea!=nil || eb!=nil {return false}
+    if ea!=nil || eb!=nil {return .Failed}
     wa:=win.utf8_to_wstring(a,context.temp_allocator)
     wb:=win.utf8_to_wstring(b,context.temp_allocator)
-    if wa==nil || wb==nil {return false}
+    if wa==nil || wb==nil {return .Failed}
     for attempt in 0..<25 {
-        if win.MoveFileExW(wa,wb,win.MOVEFILE_REPLACE_EXISTING) {return true}
+        if win.MoveFileExW(wa,wb,flags) {return .Done}
         code:=win.GetLastError()
-        if code!=win.ERROR_SHARING_VIOLATION && code!=win.ERROR_ACCESS_DENIED {return false}
+        if code==win.ERROR_ALREADY_EXISTS || code==win.ERROR_FILE_EXISTS {return .Taken}
+        if code!=win.ERROR_SHARING_VIOLATION && code!=win.ERROR_ACCESS_DENIED {return .Failed}
         time.sleep(time.Duration(attempt+1)*time.Millisecond)
     }
-    return false
+    return .Failed
 }
 
 // This machine's host name, in buffer; empty when the system gives none.
@@ -109,3 +117,14 @@ host_name :: proc(buffer:[]u8) -> string {
     if !found {return ""}
     return string(buffer[:copy(buffer,name)])
 }
+
+// Makes a file a checkout wrote, open to write, outlive a power cut before it
+// takes its name (FlushFileBuffers): Windows flushes a whole volume for an
+// administrator alone.
+@(private)
+file_sync :: proc(file:^os.File) -> bool {return os.sync(file)==nil}
+
+// The volume keeps its names in order by its own journal, and gives no
+// program a folder to flush.
+@(private)
+files_sync :: proc(root:string,folders:[]string) -> bool {return true}

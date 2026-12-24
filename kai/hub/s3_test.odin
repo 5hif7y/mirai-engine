@@ -51,16 +51,15 @@ s3_aws_examples :: proc(t:^testing.T) {
         cfg.endpoint,cfg.public_endpoint=endpoint,""
         testing.expect(t,!s3_init(&c,cfg))
     }
-    url,e:=s3_presign_get(&c,"test.txt",0,"a/\"\r\n.txt")
+    url,e:=s3_presign(&c,"GET","test.txt",0,"a/\"\r\n.txt")
     testing.expect(t,e==.None && strings.contains(url,"filename%3D%22a____.txt%22"))
-    env:=hub_curl_env({"MIRAI_POLAR_WEBHOOK_SECRET=a","PATH=/bin","MIRAI_KAI_TOKEN=b",
-                      "MIRAI_R2_SECRET_ACCESS_KEY=c","mirai_other=d","HOME=here"})
+    env:=hub_curl_env({kai.ENV+"R2_ACCESS_KEY_ID=a","PATH=/bin",kai.ENV_KAI+"TOKEN=b",
+                      kai.ENV+"R2_SECRET_ACCESS_KEY=c",strings.to_lower(kai.ENV+"other=d",context.temp_allocator),"HOME=here"})
     testing.expect(t,len(env)==2 && env[0]=="PATH=/bin" && env[1]=="HOME=here")
-    testing.expect_value(t,serve_command("mirai",{"--r2-secret-key","bad"}),2)
-    testing.expect_value(t,serve_command("mirai",{"--r2-endpoint","file:///tmp"}),2)
+    testing.expect_value(t,serve_command({"--r2-secret-key","bad"}),2)
+    testing.expect_value(t,serve_command({"--r2-endpoint","file:///tmp"}),2)
 }
 
-@(private)
 Mock_S3 :: struct {
     client:S3_Client,
     listener:net.TCP_Socket,
@@ -73,7 +72,6 @@ Mock_S3 :: struct {
     fail_put:bool,
 }
 
-@(private)
 mock_start :: proc(m:^Mock_S3) -> bool {
     listener,e:=net.listen_tcp({net.IP4_Loopback,0})
     if e!=nil {return false}
@@ -98,7 +96,6 @@ mock_start :: proc(m:^Mock_S3) -> bool {
     return true
 }
 
-@(private)
 mock_stop :: proc(m:^Mock_S3) {
     sync.atomic_store(&m.stop,true)
     if s,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,m.port});e==nil {net.close(s)}
@@ -107,7 +104,14 @@ mock_stop :: proc(m:^Mock_S3) {
     net.close(m.listener)
 }
 
-@(private)
+mock_param :: proc(query,name:string) -> string {
+    at:=strings.index(query,name)
+    if at<0 {return ""}
+    value:=query[at+len(name):]
+    end:=strings.index_byte(value,'&')
+    return end<0?value:value[:end]
+}
+
 mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
     s:=S3_Stream{socket=socket,started=time.tick_now()}
     line,valid:=s3_line(&s)
@@ -115,7 +119,8 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
     request:=strings.clone(line,context.temp_allocator)
     method,_:=strings.split_iterator(&request," ")
     target,_:=strings.split_iterator(&request," ")
-    key:=strings.trim_prefix(target,"/bucket/")
+    path,_,signature:=strings.partition(target,"?")
+    key:=strings.trim_prefix(path,"/bucket/")
     length:=0
     span,sha:="",""
     auth,conditional:=false,false
@@ -125,17 +130,35 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
         if header=="" {break}
         name,_:=strings.split_iterator(&header,":")
         value:=strings.trim_space(header)
-        switch name {
-        case "Content-Length": length,_=strconv.parse_int(value,10)
+        switch strings.to_lower(name,context.temp_allocator) {
+        case "content-length": length,_=strconv.parse_int(value,10)
         case "authorization": auth=strings.has_prefix(value,"AWS4-HMAC-SHA256 Credential=example/")
         case "range": span=strings.clone(value,context.temp_allocator)
         case "if-none-match": conditional=value=="*"
         case "x-amz-content-sha256": sha=strings.clone(value,context.temp_allocator)
         }
     }
-    if !auth || length<0 || length>PACK_MAX {return}
+    presigned:=strings.has_prefix(signature,"X-Amz-Algorithm=")
+    if length<0 || length>PACK_MAX {return}
+    if presigned {
+        // Signed again from what it says of itself, it must say the same.
+        date:=mock_param(signature,"X-Amz-Date=")
+        expires,_:=strconv.parse_i64(mock_param(signature,"X-Amz-Expires="),10)
+        override:=""
+        if at:=strings.index(signature,"response-content-disposition=");at>=0 {
+            override=signature[at:strings.last_index(signature,"&X-Amz-Signature=")]
+        }
+        if len(date)!=16 || expires<=0 {return}
+        _,want:=s3_sign(m.client.cfg,method,s3_host(m.client.cfg.public_endpoint),path,override,date,
+                        "UNSIGNED-PAYLOAD","",expires)
+        auth=want==signature
+    }
+    if !auth {
+        kai.raw_send(socket,transmute([]u8)string("HTTP/1.1 403 Mock\r\nContent-Length: 0\r\n\r\n"))
+        return
+    }
     data:=make([]u8,length,context.temp_allocator)
-    if !s3_exact(&s,data) || s3_sha(data)!=sha {return}
+    if !s3_exact(&s,data) || !presigned && s3_sha(data)!=sha {return}
     sync.mutex_lock(&m.lock)
     defer sync.mutex_unlock(&m.lock)
     if method=="HEAD" {m.heads+=1}
@@ -199,114 +222,6 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
     if kai.raw_send(socket,transmute([]u8)response) && method!="HEAD" {
         kai.raw_send(socket,payload)
     }
-}
-
-@(test)
-s3_object_lifecycle :: proc(t:^testing.T) {
-    m:Mock_S3
-    if !testing.expect(t,mock_start(&m)) {return}
-    defer mock_stop(&m)
-    sv:Server
-    s,ok:=s3_objects(&sv,m.client.cfg)
-    if !testing.expect(t,ok) {return}
-    defer s.close(s.data)
-    c:=&sv.s3
-    for name,i in ([]string{"retry","denied","../bad"}) {
-        _,e:=s3_request(c,"HEAD",name)
-        expected:=[3]kai.Error{.Missing,.Unauthorized,.Invalid_Argument}
-        testing.expect_value(t,e,expected[i])
-    }
-    path:=fmt.tprintf("%s/staged",base.test_folder(t,"s3-object"))
-    for owner in ([]u8{1,2,1}) {
-        key:=Object_Key{owner={0=owner},digest={0=3}}
-        testing.expect(t,os.write_entire_file(path,"hello")==nil)
-        testing.expect_value(t,s.put(s.data,key,path),kai.Error.None)
-        testing.expect(t,!os.exists(path))
-        n,e:=s.head(s.data,key)
-        testing.expect(t,e==.None && n==5)
-        out:[3]u8
-        testing.expect_value(t,s.get(s.data,key,1,out[:]),kai.Error.None)
-        testing.expect_value(t,string(out[:]),"ell")
-        testing.expect_value(t,s.get(s.data,key,-1,out[:]),kai.Error.Invalid_Argument)
-    }
-    n,e:=s.size(s.data)
-    testing.expectf(t,e==.None && n==10,"size %d error %v",n,e)
-    key:=Object_Key{owner={0=1},digest={0=3}}
-    testing.expect_value(t,s.remove(s.data,key),kai.Error.None)
-    _,err:=s.head(s.data,key)
-    testing.expect_value(t,err,kai.Error.Missing)
-    sync.mutex_lock(&m.lock)
-    defer sync.mutex_unlock(&m.lock)
-    testing.expect(t,m.retries==2 && m.puts==2 && m.deletes==1)
-}
-
-@(test)
-s3_release_redirect :: proc(t:^testing.T) {
-    m:Mock_S3
-    if !testing.expect(t,mock_start(&m)) {return}
-    defer mock_stop(&m)
-    folder:=base.test_folder(t,"kai-r2")
-    sv:Server
-    if !rig_start(t,&sv,folder,{s3=m.client.cfg,http_addr="127.0.0.1:0",release_open=true}) {
-        return
-    }
-    {
-        defer server_stop(&sv)
-        p:remote.Session
-        defer remote.session_close(&p)
-        owner:=kai.identity_make()
-        if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {
-            return
-        }
-        bytes:=transmute([]u8)string("sealed release")
-        hash:=store.address_of_bytes(bytes)
-        manifest:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
-            engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-        manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=hash,revision=hash,tree=hash}
-        testing.expect_value(t,kai.release_manifest_sign(&manifest,&owner),kai.Error.None)
-        if !testing.expect_value(t,remote.release_publish(&p,&manifest,{bytes}),kai.Error.None) {
-            return
-        }
-        _,registered:=remote.account_register(&p,"alice","Alice","Desktop")
-        if !testing.expect_value(t,registered,kai.Error.None) ||
-           !release_add_windows(t,&sv,&p,&manifest) {return}
-        path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
-                         id_text(manifest.game_id),id_text(manifest.release_id))
-        sync.mutex_lock(&m.lock)
-        testing.expect_value(t,m.puts,2)
-        before,heads:=m.gets,m.heads
-        sync.mutex_unlock(&m.lock)
-        play_request(t,&sv,path,"",416,"Range: bytes=99-\r\n")
-        socket,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.http.port})
-        if !testing.expect(t,e==nil) {return}
-        defer net.close(socket)
-        net.set_option(socket,.Receive_Timeout,3*time.Second)
-        request:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n",path,sv.http.port)
-        testing.expect(t,kai.raw_send(socket,transmute([]u8)request))
-        buf:[4096]u8
-        n:=0
-        for n<len(buf) {
-            count,re:=net.recv_tcp(socket,buf[n:])
-            if count<=0 || re!=nil {break}
-            n+=count
-        }
-        response:=string(buf[:n])
-        for part in ([]string{"HTTP/1.1 307 Temporary Redirect","Cache-Control: no-store",
-            "Referrer-Policy: no-referrer","Content-Length: 0","X-Amz-Expires=300",
-            "X-Amz-SignedHeaders=host&response-content-disposition=attachment%3B%20filename%3D%22",
-            fmt.tprintf("mirai-%s-%s-linux_x86_64.mrel%%22&X-Amz-Signature=",
-                        id_text(manifest.game_id),id_text(manifest.release_id)),
-            fmt.tprintf("Location: https://public.test/bucket/mirai/releases/%s-%s?",
-                        id_text(owner.key),id_text(hash))}) {
-            testing.expectf(t,strings.contains(response,part),"missing %s",part)
-        }
-        testing.expect(t,strings.has_suffix(response,"\r\n\r\n"))
-        sync.mutex_lock(&m.lock)
-        testing.expect_value(t,m.gets,before)
-        testing.expect_value(t,m.heads,heads)
-        sync.mutex_unlock(&m.lock)
-    }
-    testing.expect_value(t,server_verify(rig_root(folder),{},m.client.cfg),0)
 }
 
 // Exercise the system curl process and binary pipes against the same loopback

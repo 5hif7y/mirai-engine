@@ -82,7 +82,6 @@ float2 water_detail_place(float2 xz, int3 origin) {
 // water.Gpu_Params.
 struct Water_Params {
     uint count;  // bodies
-    uint texels; // across the caustic pattern
     float lens;  // m over and under the near plane where the line of the surface shows on the lens
     float ior;   // of the surface the caustic pattern is made for
     int caustic_body;     // the spectral ocean the pattern is made of, one repeat of a cascade; -1: the detail waves
@@ -90,6 +89,7 @@ struct Water_Params {
     float caustic_side;   // m: the repeat of the pattern
     uint flags;           // WATER_CAUSTICS_SHARP, WATER_LIGHT_UNRIPPLED
     float sun_radius;     // radians: the angular radius of the sun over the water
+    float caustic_pace;   // of the detail waves of the pattern, their time over that of the surface
     int band_body;        // the plane whose band of waves water_band.comp writes; -1 none
     float band_texel;     // m across a texel of the band
     float2 band_low;      // x and z of the lowest corner of its square
@@ -99,8 +99,9 @@ static const uint WATER_LIGHT_UNRIPPLED = 2u; // water.WATER_LIGHT_UNRIPPLED
 // m under the surface of the planes of the caustic pattern, a layer each (water.CAUSTIC_PLANES): twice as deep
 // each, as the light focuses and spreads again on a scale of the depth.
 static const uint WATER_CAUSTIC_PLANES = 5u;
-static const uint WATER_CAUSTIC_SAMPLES = 256u; // water.CAUSTIC_SAMPLES
-static const uint WATER_PHOTON_UNITS = 32768u;
+static const uint WATER_CAUSTIC_TEXELS = 256u; // water.CAUSTIC_TEXELS, across each plane
+static const uint WATER_CAUSTIC_SAMPLES = 2u * WATER_CAUSTIC_TEXELS; // water.CAUSTIC_SAMPLES, of the surface
+static const uint WATER_PHOTON_UNITS = 8192u;
 static const float WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES] = { 1.5, 3.0, 6.0, 12.0, 24.0 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Water_Params> water : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 

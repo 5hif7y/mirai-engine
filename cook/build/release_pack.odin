@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import "mirai:kai"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/blake3"
 import "mirai:std/compressor/data"
@@ -55,7 +56,7 @@ release_path_check :: proc(path:string) -> Release_Pack_Error {
         if mirai && part!="cache" {return .Source_Or_Secret}
         mirai=false
         switch part {
-        case "src",".git",".env","key","cook.mirai","plugin.mirai": return .Source_Or_Secret
+        case "src",".git",".kai",".env","key","cook.mirai","plugin.mirai": return .Source_Or_Secret
         case ".mirai":
             if start!=0 {return .Source_Or_Secret}
             mirai=true
@@ -165,7 +166,7 @@ cutter_next :: proc(c:^Release_Cutter) -> (chunk:[]u8,ok,failed:bool) {
 release_build :: proc(
     shipped,archive,entry:string,play:string,windows:bool,installed:=false,omit_receipt:=false,
 ) -> (info:Release_Pack_Info,error:Release_Pack_Error) {
-    Item :: struct {name:string, record:kai.Release_Record}
+    Item :: struct {name:string, record:online.Release_Record}
     a:=context.temp_allocator
     if shipped=="" || strings.contains(shipped,"\x00") {return {},.Unsafe_Path}
     folder,err:=os.lstat(shipped,a)
@@ -197,7 +198,7 @@ release_build :: proc(
         }
         if play!="" && (strings.equal_fold(name,"mirai.play") ||
                         strings.equal_fold(name,PLAY_SOURCE)) {return {},.Unsafe_Path}
-        record:=kai.Release_Record{u16le(len(name)),u16le(executable),0,u64le(f.size)}
+        record:=online.Release_Record{u16le(len(name)),u16le(executable),0,u64le(f.size)}
         if _,ae:=append(&files,Item{name,record});ae!=nil {return {},.Out_Of_Memory}
         if f.size<0 || f.size>max(i64)-info.uncompressed_bytes {return {},.Limit}
         info.uncompressed_bytes+=f.size
@@ -220,7 +221,7 @@ release_build :: proc(
         name:=project.executable_name(&m,buffer[:])
         wanted=strings.concatenate({name,windows?".exe":""},a)
     }
-    header:=kai.Release_Header{magic=kai.RELEASE_MAGIC,version=kai.RELEASE_FORMAT,files=u32le(len(files))}
+    header:=online.Release_Header{magic=online.RELEASE_MAGIC,version=online.RELEASE_FORMAT,files=u32le(len(files))}
     for &f,i in files {
         // A Windows staging directory cannot carry the Unix entry's execute bit.
         when ODIN_OS==.Windows {
@@ -286,7 +287,7 @@ release_build :: proc(
             chunk,ok,failed:=cutter_next(&cutter)
             if failed {return {},.IO}
             if !ok {break}
-            c:=kai.Release_Chunk{store.address_of_bytes(chunk),u32le(len(chunk))}
+            c:=online.Release_Chunk{store.address_of_bytes(chunk),u32le(len(chunk))}
             _,known:=seen[c.address]
             if !release_append(&records,mem.ptr_to_bytes(&c)) {return {},.Out_Of_Memory}
             if _,e:=append(&addresses,c.address);e!=nil {return {},.Out_Of_Memory}
@@ -299,7 +300,7 @@ release_build :: proc(
     }
     if len(seen)>int(max(u32)) {return {},.Limit}
     header.chunks=u32le(len(seen))
-    header.tree=u64le(size_of(kai.Release_Header)+len(records))
+    header.tree=u64le(size_of(online.Release_Header)+len(records))
     // The receipt covers file records only. Adding the receipt and Play changes the header.
     tree:blake3.Hasher
     if !omit_receipt {blake3.update(&tree,mem.ptr_to_bytes(&header))}
@@ -312,7 +313,7 @@ release_build :: proc(
     out.file=opened
     defer if out.file.file!=nil {serial.file_atomic_abort(&out.file)}
     if !release_put(&out,mem.ptr_to_bytes(&header)) || !release_put(&out,records[:]) {return {},.IO}
-    frames:=make([dynamic]kai.Release_Frame,0,len(seen))
+    frames:=make([dynamic]online.Release_Frame,0,len(seen))
     defer delete(frames)
     encoder:data.Encoder
     if data.encoder_init(&encoder)!=.None {return {},.Out_Of_Memory}
@@ -332,10 +333,10 @@ release_build :: proc(
             // A file that changed between the passes.
             if k>=len(addresses) || store.address_of_bytes(chunk)!=addresses[k] {return {},.IO}
             if first[k] {
-                frame:=kai.Release_Frame{store.CODEC_NONE,u32le(len(chunk))}
+                frame:=online.Release_Frame{store.CODEC_NONE,u32le(len(chunk))}
                 stored:=chunk
                 // The hub reads the catalog files while verifying the archive.
-                if f.name!=kai.RELEASE_COVER && f.name!=kai.RELEASE_ABOUT {
+                if f.name!=online.RELEASE_COVER && f.name!=online.RELEASE_ABOUT {
                     n,ee:=data.encode(&encoder,.Ultra,chunk,scratch)
                     if ee==.None && n>0 && n<len(chunk) {frame,stored={store.CODEC_MDC3,u32le(n)},scratch[:n]}
                 }
@@ -392,7 +393,7 @@ release_file_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
 @(private)
 Release_File :: struct {
     path:string, // in the plan's tree
-    record:kai.Release_Record,
+    record:online.Release_Record,
     tree:[2]int,   // its record, path and chunks in the tree
     chunks:[2]int, // into the plan's chunks
 }
@@ -411,7 +412,7 @@ Release_Plan :: struct {
     tree:[]u8,
     entry:int,
     files:[]Release_File,
-    chunks:[dynamic]kai.Release_Chunk,
+    chunks:[dynamic]online.Release_Chunk,
     frame_of:[dynamic]u32, // per chunk
     frames:[dynamic]Release_Frame_At,
 }
@@ -431,13 +432,13 @@ release_plan_destroy :: proc(p:^Release_Plan) {
 release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
     (p:Release_Plan,error:Release_Pack_Error) {
     defer if error!=.None {release_plan_destroy(&p)}
-    h:kai.Release_Header
+    h:online.Release_Header
     if src.size<size_of(h) || !src.read(src.data,0,mem.ptr_to_bytes(&h)) {return p,.Corrupt}
-    if h.magic!=kai.RELEASE_MAGIC {return p,.Bad_Magic}
-    if h.version!=kai.RELEASE_FORMAT {return p,.Version_Mismatch}
+    if h.magic!=online.RELEASE_MAGIC {return p,.Bad_Magic}
+    if h.version!=online.RELEASE_FORMAT {return p,.Version_Mismatch}
     if h.entry>=h.files {return p,.Invalid_Entry}
     if limit<0 || i64(h.files)>i64(count) {return p,.Limit}
-    table:=i64(h.chunks)*size_of(kai.Release_Frame)
+    table:=i64(h.chunks)*size_of(online.Release_Frame)
     if u64(h.tree)<size_of(h) || u64(h.tree)>RELEASE_TREE_MAX || i64(h.tree)>src.size-table {
         return p,.Corrupt
     }
@@ -454,7 +455,7 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
     previous:string
     for &f,i in p.files {
         start:=r.at
-        f.record=kai.read_value(&r,kai.Release_Record)
+        f.record=kai.read_value(&r,online.Release_Record)
         if r.short || f.record.executable>1 {return p,.Corrupt}
         if i==int(h.entry) && f.record.executable!=1 {return p,.Invalid_Entry}
         if f.record.length==0 || f.record.length>RELEASE_PATH_MAX {return p,.Unsafe_Path}
@@ -468,7 +469,7 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
         f.chunks[0]=len(chunks^)
         sum:u64
         for _ in 0..<int(f.record.chunks) {
-            c:=kai.read_value(&r,kai.Release_Chunk)
+            c:=kai.read_value(&r,online.Release_Chunk)
             if r.short || c.size==0 || c.size>store.CHUNK_MAX {return p,.Corrupt}
             sum+=u64(c.size)
             if sum>u64(f.record.size) {return p,.Corrupt}
@@ -488,7 +489,7 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
         f.tree={start,r.at}
     }
     if r.at!=len(p.tree) || len(frames^)!=int(h.chunks) {return p,.Corrupt}
-    entries,te:=make([]kai.Release_Frame,len(frames^))
+    entries,te:=make([]online.Release_Frame,len(frames^))
     if te!=nil {return p,.Out_Of_Memory}
     defer delete(entries)
     if len(entries)>0 && !src.read(src.data,src.size-table,mem.slice_to_bytes(entries)) {return p,.IO}

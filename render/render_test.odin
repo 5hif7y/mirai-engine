@@ -886,6 +886,46 @@ render_a_caster_the_camera_cannot_see_shadows_what_it_can :: proc(t: ^testing.T)
 	expect_clean(t, f.device)
 }
 
+// The atlas follows the distance the settings give while the view stays: the
+// levels are drawn and read in the squares of the new one, so shadows that
+// reach farther leave what lies near as it was.
+@(test)
+render_shadows_stay_where_they_are_when_their_distance_changes :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	settings.sun_distance = 512
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	instances: [26]Instance_Desc
+	instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {200, 0.2, 200}), tint = {0.8, 0.8, 0.8}}
+	for k in 1 ..< len(instances) {
+		instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32((k - 1) % 5) * 6 - 12, 1, f32((k - 1) / 5) * -8}, {0.8, 2, 0.8}), tint = {0.5, 0.5, 0.5}}
+	}
+	sun := Sun_Desc{direction = {0.6, 1, 0.3}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0, 0, 0}}))
+	camera := Camera{position = {0, 6, 8}, forward = {0, -0.5, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
+	first: []u8
+	defer delete(first)
+	for distance in ([]f32{512, 1024, 2048, 128, 512}) {
+		settings.sun_distance = distance
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		columns, rows := shadow_atlas_shape(shadow_sun_level_count(distance))
+		desc := rhi.texture_desc(f.device, r.main.targets.shadow_atlas.depth)
+		testing.expectf(t, desc.width == columns * abi.SHADOW_SUN_SIDE && desc.height == rows * abi.SHADOW_SUN_SIDE,
+			"%v m: an atlas of %dx%d for %dx%d squares", distance, desc.width, desc.height, columns, rows)
+		pixels := shadow_frame_read(t, r)
+		if first == nil {first = pixels; continue}
+		defer delete(pixels)
+		differ, alike := shadow_frames_alike(pixels, first)
+		testing.expectf(t, alike, "%v m: %d of %d bytes of the image changed", distance, differ, len(pixels))
+	}
+	expect_clean(t, f.device)
+}
+
 @(test)
 render_shadow_receivers_skip_dispatch_only_while_a_blend_covers_every_square :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -3967,11 +4007,18 @@ render_mesh_added_under_software_tracing_gets_its_native_structure_when_hardware
 	vertices, indices := cube_mesh()
 	late, added := mesh_add(r, vertices[:], indices[:])
 	testing.expect(t, added)
+	// One that waits for an instance holds back neither the switch nor any structure.
+	geometry, built := uploads_grid(2)
+	testing.expect(t, built)
+	ahead := Mesh_Ahead{on_show = true}
+	waiting, kept := mesh_add_geometry(r, geometry, nil, &ahead)
+	testing.expect(t, kept)
 	instances := []Instance_Desc{
 		{object_id = 1, mesh = f.cube, transform = trs({0, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
 		{object_id = 2, mesh = late, transform = trs({0, -0.1, 0}, {8, 0.2, 8}), tint = {1, 1, 1}},
+		{object_id = 3, mesh = waiting, transform = trs({2, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
 	}
-	scene_given(r, instances, nil, sun, {})
+	scene_given(r, instances[:2], nil, sun, {})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect(t, r.scene.meshes[late].rays[0].blas == 0, "software tracing builds no native structure")
 	settings.trace_mode = .Hardware
@@ -3980,6 +4027,10 @@ render_mesh_added_under_software_tracing_gets_its_native_structure_when_hardware
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	rhi.device_wait_idle(f.device)
 	testing.expect(t, r.scene.meshes[late].rays[0].blas != 0, "the mesh rays did not have is built when they are traced by hardware again")
+	testing.expect(t, r.scene.meshes[waiting].rays[0].blas == 0, "nothing shows it")
+	scene_given(r, instances, nil, sun, {})
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+	testing.expect(t, r.scene.meshes[waiting].rays[0].blas != 0 && r.scene.instances[2].meta.w & INSTANCE_FLAG_HIDDEN == 0, "the frame that shows it has its structure")
 	expect_clean(t, f.device)
 }
 

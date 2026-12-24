@@ -23,6 +23,9 @@ Network :: struct {
 @(component,life="runtime",description="Another end of the network session decides what this entity does.")
 Remote :: struct {}
 
+// The number of consecutive fixed steps compared in a standalone scenario.
+CHECK_TICKS :: 3
+
 // Whether someone checks that the World runs the same twice (the sync test of
 // a network client): what simulates outside the tables then leaves a hash of
 // its state in Simulation_Hash after each tick.

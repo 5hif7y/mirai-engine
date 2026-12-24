@@ -64,7 +64,7 @@ bench_terrain_world_of_tiles :: proc(t:^testing.T) {
             for ticks<400 {
                 tick(&w,&resident,&app,settings,view)
                 ticks+=1
-                idle:=!work_busy(&w.data,nil)
+                idle:=!work_busy(&w.data)
                 for &source in resident.sources {if len(source.pending)>0 {idle=false}}
                 if idle {break}
             }

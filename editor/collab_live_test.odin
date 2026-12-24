@@ -19,6 +19,7 @@ import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:online"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
@@ -47,10 +48,10 @@ live_end_init :: proc(t:^testing.T,e:^Live_End,name:string) -> bool {
     opened,error:=store.open(base.test_folder(t,fmt.tprintf("%s-store",name)))
     if !testing.expect_value(t,error,store.Error.None) {return false}
     e.s.store=opened
-    team:remote.Team
-    if !testing.expect_value(t,remote.team_open(&team,&e.s.store),vcs.Error.None) {return false}
-    e.key=team.identity.key
-    remote.team_close(&team)
+    machine:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&machine,&e.s.store),vcs.Error.None) {return false}
+    e.key=machine.identity.key
+    remote.machine_close(&machine)
     w:=edited_world(&e.s)
     core.world_settle(w)
     history.edits_rebase(&e.edits,w)
@@ -75,7 +76,7 @@ Live_Net :: struct {
     frame_bytes:[]u8,
 }
 
-// A host and a guest the org's server introduced to each other: the host's
+// A host and a guest the team's server introduced to each other: the host's
 // thread found the guest of role, the guest's the host, at the host's place
 // on the network. No thread speaks with a server.
 @(private="file")
@@ -85,7 +86,7 @@ live_net_init :: proc(t:^testing.T,n:^Live_Net,host,guest:^Live_End,name:string,
     mem.arena_init(&n.frame,n.frame_bytes)
     n.host,n.guest=host,guest
     if !live_end_init(t,host,fmt.tprintf("%s-host",name)) || !live_end_init(t,guest,fmt.tprintf("%s-guest",name)) {return false}
-    link:=remote.Link{org={0=1},repo={0=2}}
+    link:=remote.Link{team={0=1},repo={0=2}}
     hs,he:=collab_start(&host.s,.Host,0,"Ana",link,wire.sim_endpoint_transport(&n.sim,0))
     gs,ge:=collab_start(&guest.s,.Guest,0,"Ben",link,wire.sim_endpoint_transport(&n.sim,1))
     if !testing.expect_value(t,he,Collab_Error.None) || !testing.expect_value(t,ge,Collab_Error.None) {return false}
@@ -163,7 +164,7 @@ only_an_active_host_passes_a_single_build_restart :: proc(t:^testing.T) {
     if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",e.root),[]u8{'x'})==nil) {return}
     build:=Build_State{started_sources=code_fingerprint(e.root)}
     s.build=&build
-    link:=remote.Link{org={0=1},repo={0=2}}
+    link:=remote.Link{team={0=1},repo={0=2}}
     st,err:=collab_start(s,.Host,0,"Ana",link)
     if !testing.expect_value(t,err,Collab_Error.None) {return}
     st.phase,st.link.step,st.link.writes,st.host_key=.Joined,.Open,true,e.key
@@ -186,7 +187,7 @@ only_an_active_host_passes_a_single_build_restart :: proc(t:^testing.T) {
         r:=o.reopen
         switch i {
         case 0: r.device[0]~=1
-        case 1: r.org[0]~=1
+        case 1: r.team[0]~=1
         case 2: r.repo[0]~=1
         case 3: r.code[0]~=1
         }
@@ -268,7 +269,7 @@ live_reopen_waits_for_the_previous_editor_to_release_its_sandbox :: proc(t:^test
     testing.expect(t,k.error==.None && k.state!=nil && ka.sandbox_active(e.root))
     collab_leave(s)
     kai_close(s)
-    _,err:=ka.sandbox_leave(e.root,&s.store,false)
+    _,err:=ka.sandbox_leave(e.root,&s.store)
     restored,_:=os.read_entire_file(file,context.temp_allocator)
     testing.expect(t,err==.None && !ka.sandbox_active(e.root) && string(restored)=="original")
 }
@@ -299,12 +300,12 @@ guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
     v6:=wire.address_loopback6(39461)
     #assert(vcs.SESSION_CANDIDATES==6)
     own:=collab_candidates({lan=lan,public=public,ipv6=v6})
-    testing.expect(t,own[0]==remote.live_candidate(lan) && own[1]==remote.live_candidate(public) &&
-                     own[2]==remote.live_candidate(v6))
+    testing.expect(t,own[0]==online.live_candidate(lan) && own[1]==online.live_candidate(public) &&
+                     own[2]==online.live_candidate(v6))
     gs.at=wire.address_loopback(39461)
     gs.link.peer.count=3
     gs.link.peer.candidates={
-        0=remote.live_candidate(public),1=remote.live_candidate(lan),2=remote.live_candidate(v6),
+        0=online.live_candidate(public),1=online.live_candidate(lan),2=online.live_candidate(v6),
     }
     // The memory transport cannot reach IP endpoints, so all four are still pending.
     live_step(n)
@@ -360,33 +361,33 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     s:=&guest.s
     defer {live_end_destroy(guest);live_dispose(s.live)}
     server:=kai_server_text(&sv)
-    admin:remote.Team
-    if !testing.expect_value(t,remote.team_open(&admin,&host.s.store),vcs.Error.None) {return}
-    defer remote.team_close(&admin)
+    admin:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&admin,&host.s.store),vcs.Error.None) {return}
+    defer remote.machine_close(&admin)
     se:remote.Session
     if !testing.expect_value(t,remote.session_open(&se,server,admin.identity),vcs.Error.None) {return}
     defer remote.session_close(&se)
-    org,repo:=vcs.random_id(vcs.Org_Id),vcs.random_id(vcs.Repo_Id)
-    if !testing.expect_value(t,remote.org_create(&se,org,"studio","ana","pc",{}),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo,name="game",access=.Org}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&se,org,.Writer,"ben",3600)
+    team,repo:=vcs.random_id(vcs.Team_Id),vcs.random_id(vcs.Repo_Id)
+    if !testing.expect_value(t,remote.team_create(&se,team,"studio","ana","pc",{}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.repo_set(&se,team,{id=repo,name="game",access=.Team}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,team,.Writer,"ben",3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    team:remote.Team
-    if !testing.expect_value(t,remote.team_open(&team,&s.store),vcs.Error.None) {return}
-    defer remote.team_close(&team)
-    testing.expect_value(t,remote.team_profile_set(&team,"ben","desk"),vcs.Error.None)
-    _,je:=remote.team_join(&team,remote.invite_text(server,org,secret))
+    machine:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&machine,&s.store),vcs.Error.None) {return}
+    defer remote.machine_close(&machine)
+    testing.expect_value(t,remote.machine_profile_set(&machine,"ben","desk"),vcs.Error.None)
+    _,je:=remote.machine_join(&machine,remote.invite_text(server,team,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
-    link:=remote.Link{org=org,repo=repo}
+    link:=remote.Link{team=team,repo=repo}
     hs,he:=collab_start(&host.s,.Host,0,"Ana",link)
     if !testing.expect_value(t,he,Collab_Error.None) {return}
     wire.worker_stop(&hs.host)
     hs.revision={0=7}
     hs.link^={dh=hs.dh.public,step=.Open,writes=true}
     collab_host_ready(&host.s,hs)
-    if !testing.expect_value(t,remote.watch(&se,org),vcs.Error.None) {return}
-    lan:=remote.live_candidate(wire.address_loopback(hs.port))
-    if !testing.expect_value(t,remote.live_open(&se,org,repo,hs.revision,hs.dh.public,{lan}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.watch(&se,team),vcs.Error.None) {return}
+    lan:=online.live_candidate(wire.address_loopback(hs.port))
+    if !testing.expect_value(t,remote.live_open(&se,team,repo,hs.revision,hs.dh.public,{lan}),vcs.Error.None) {return}
     l:=new(Live_Open,runtime.heap_allocator())
     now:=time.tick_now()
     l^={link=link,host=host.key,revision=hs.revision,started=now,stage=now,client=1}
@@ -405,7 +406,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
             found:=false
             for c in g.candidates[:g.count] {found||=int(c.port)==gs.port}
             testing.expect(t,found && g.key==guest.key && g.dh==gs.dh.public)
-            remote.live_punch(&hs.lu,{wire.address_loopback(gs.port)})
+            online.live_punch(&hs.lu,{wire.address_loopback(gs.port)})
             if meets==2 {
                 hs.link.guests[0]={key=g.key,role=g.role,dh=g.dh}
                 hs.link.guest_count=1
@@ -415,7 +416,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
         if meets<2 {
             buf:[wire.PACKET_BYTES]u8
             batch:=[1]wire.Datagram{{bytes=buf[:]}}
-            if hs.lu.inner.receive(hs.lu.inner.data,batch[:])>0 && int(batch[0].address.port)==first && len(batch[0].bytes)>len(remote.LIVE_PUNCH) {
+            if hs.lu.inner.receive(hs.lu.inner.data,batch[:])>0 && int(batch[0].address.port)==first && len(batch[0].bytes)>len(online.LIVE_PUNCH) {
                 dropped+=1
             }
         }
@@ -443,7 +444,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
         _,e:=remote.event_wait(&se,10*time.Millisecond)
         if !testing.expect_value(t,e,vcs.Error.None) {return}
         if c.pending==nil {continue}
-        peers,pe:=remote.presence(&se,org,repo)
+        peers,pe:=remote.presence(&se,team,repo)
         if !testing.expect_value(t,pe,vcs.Error.None) {return}
         for p in peers {if p.key==guest.key && p.connections!=0 {watching=true}}
     }
@@ -465,24 +466,24 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     stale.dh=l.session
     testing.expect(t,!live_reopened({stale},l) && !live_reopened({stale,fresh},l))
     testing.expect(t,!live_reopened({{host=guest.key,repo=repo,dh=other.public}},l))
-    if !testing.expect_value(t,remote.live_open(&se,org,repo,l.revision,other.public,{lan}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.live_open(&se,team,repo,l.revision,other.public,{lan}),vcs.Error.None) {return}
     check:remote.Session
-    if !testing.expect_value(t,remote.session_open(&check,server,team.identity),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.session_open(&check,server,machine.identity),vcs.Error.None) {return}
     defer remote.session_close(&check)
     // Like a link thread, the wait owns its scratch space.
     arena:mem.Arena
     mem.arena_init(&arena,make([]u8,4<<20,context.temp_allocator))
     context.temp_allocator=mem.arena_allocator(&arena)
     next:=Live_Open{host=l.host,started=time.tick_now()}
-    job:=Collab_Link{previous=l,prepare=&next,org=org,repo=repo}
+    job:=Collab_Link{previous=l,prepare=&next,team=team,repo=repo}
     list,why:=live_reopen_wait(&job,&check)
     testing.expectf(t,len(list)==1 && list[0]==fresh && why=="","%s",why)
     next.started=time.tick_add(time.tick_now(),-LIVE_REOPEN_WAIT)
     _,why=live_reopen_wait(&job,&check)
     testing.expect(t,strings.contains(why,"in time"))
     remote.session_close(&check)
-    if !testing.expect_value(t,remote.member_set(&se,org,{key=guest.key,role=.None,name="ben",device="desk"}),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.session_open(&check,server,team.identity),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.member_set(&se,team,{key=guest.key,role=.None,name="ben",device="desk"}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.session_open(&check,server,machine.identity),vcs.Error.None) {return}
     next.started=time.tick_now()
     _,why=live_reopen_wait(&job,&check)
     testing.expectf(t,strings.contains(why,"lost access"),"%s",why)
@@ -616,7 +617,7 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     hs.link.roles_moved+=1
     if !live_until(t,n,"the guest joins",live_joined) {return}
     testing.expect(t,hs.peers[1].admitted && hs.peers[1].key==guest.key && hs.peers[1].role==.Writer,"the host knows the guest by the device key it proved")
-    testing.expect(t,remote.live_relay_stats(&hs.lu)=={} && remote.live_relay_stats(&collab_state(&guest.s).lu)=={},"a direct session forwards no bytes")
+    testing.expect(t,online.live_relay_stats(&hs.lu)=={} && online.live_relay_stats(&collab_state(&guest.s).lu)=={},"a direct session forwards no bytes")
 
     stroke:=live_bytes(8<<10,7);defer delete(stroke)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/assets/stroke.bin",host.root),stroke)==nil)
@@ -674,26 +675,25 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     n,host,guest,ok:=live_pair(t,"collab-relay",.Writer)
     if !ok {return}
     server:=kai_server_text(&sv)
-    admin,member:remote.Team
-    if !testing.expect_value(t,remote.team_open(&admin,&host.s.store),vcs.Error.None) {return}
-    defer remote.team_close(&admin)
-    if !testing.expect_value(t,remote.team_open(&member,&guest.s.store),vcs.Error.None) {return}
-    defer remote.team_close(&member)
-    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
-    testing.expect_value(t,remote.team_profile_set(&member,"Ben","Desk"),vcs.Error.None)
-    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    admin,member:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&admin,&host.s.store),vcs.Error.None) {return}
+    defer remote.machine_close(&admin)
+    if !testing.expect_value(t,remote.machine_open(&member,&guest.s.store),vcs.Error.None) {return}
+    defer remote.machine_close(&member)
+    testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    testing.expect_value(t,remote.machine_profile_set(&member,"Ben","Desk"),vcs.Error.None)
+    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:vcs.Repo
     if !testing.expect_value(t,vcs.repo_create(&repo,&host.s.store,admin.identity,vcs.random_id(vcs.Workspace_Id)),vcs.Error.None) {return}
     defer vcs.repo_close(&repo)
     se:remote.Session
-    if !testing.expect_value(t,remote.team_connect(&admin,org,&se),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&admin,team,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
-    if !testing.expect_value(t,remote.org_plan_set(&se,org,.Pro,sv.operator),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo.id,name="game",access=.Org}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&se,org,.Writer,"Ben",3600)
+    if !testing.expect_value(t,remote.repo_set(&se,team,{id=repo.id,name="game",access=.Team}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,team,.Writer,"Ben",3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    _,je:=remote.team_join(&member,remote.invite_text(server,org,secret))
+    _,je:=remote.machine_join(&member,remote.invite_text(server,team,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
     // Distinct names keep the snapshot above a reliable channel window
@@ -713,7 +713,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
     for st in ([2]^Collab_State{hs,gs}) {
         st.link^={}
-        st.org,st.repo,st.revision=org,repo.id,vcs.repo_working(&repo)
+        st.team,st.repo,st.revision=team,repo.id,vcs.repo_working(&repo)
     }
     hs.asked=hs.revision
     gs.host_key,gs.phase=host.key,.Connecting
@@ -728,7 +728,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
         return collab_state(&n.guest.s).connect_asked
     }) {return}
     for _ in 0..<4500 {live_step(n)}
-    testing.expect(t,!gs.link.need_relay && remote.live_relay_stats(&gs.lu)=={} && remote.live_relay_stats(&hs.lu)=={})
+    testing.expect(t,!gs.link.need_relay && online.live_relay_stats(&gs.lu)=={} && online.live_relay_stats(&hs.lu)=={})
     n.clock=time.tick_now()
     if !live_until(t,n,"the sealed session connects through Kai",live_joined) {return}
     testing.expect_value(t,len(guest.world.ids.values),OBJECTS)
@@ -739,7 +739,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
         testing.expect(t,status.relayed && status.transport.relay.sent>0 && status.transport.relay.received>0)
         testing.expect(t,status.peers[s==&host.s?1:0].relayed)
     }
-    testing.expectf(t,remote.live_relay_stats(&gs.lu).received>256<<10,"sealed bytes received: %d",remote.live_relay_stats(&gs.lu).received)
+    testing.expectf(t,online.live_relay_stats(&gs.lu).received>256<<10,"sealed bytes received: %d",online.live_relay_stats(&gs.lu).received)
     testing.expect(t,hs.peers[1].key==guest.key && hs.peers[1].role==.Writer)
     id:=gs.self
     // A dropped guest watch must rejoin. A dropped host watch also clears
@@ -752,7 +752,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
         for end:=n.now+6;n.now<end; {
             live_step(n)
             if !testing.expect(t,collab_state(&host.s)==hs && gs.phase==.Joined) {return}
-            if hs.roles_seen>before && remote.live_relay_stats(&hs.lu).received>0 {
+            if hs.roles_seen>before && online.live_relay_stats(&hs.lu).received>0 {
                 sync.mutex_lock(&hs.lu.lock)
                 ready:=hs.lu.relay!=nil && !sync.atomic_load(&hs.lu.relay.c.closed)
                 sync.mutex_unlock(&hs.lu.lock)
@@ -778,12 +778,12 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     if !live_until(t,n,"the same connection roams to UDP",proc(n:^Live_Net) -> bool {
         return collab_state(&n.guest.s).link.direct
     }) {return}
-    before:=remote.live_relay_stats(&gs.lu)
+    before:=online.live_relay_stats(&gs.lu)
     testing.expect(t,!collab_peer_relayed(gs,&gs.peers[0]))
     n.clock={}
     for _ in 0..<1000 {live_step(n)}
     testing.expect(t,gs.phase==.Joined && gs.self==id && hs.peers[id].joined)
-    testing.expect(t,remote.live_relay_stats(&gs.lu).sent==before.sent)
+    testing.expect(t,online.live_relay_stats(&gs.lu).sent==before.sent)
 }
 
 // A reader follows the scene and can select and play, without a local fork.
@@ -910,10 +910,11 @@ guest_cancel_keeps_personal_files_and_revision :: proc(t:^testing.T) {
     testing.expect_value(t,kai_enable(s),"")
     w:=kai_workspace(s)
     if !testing.expect(t,w!=nil) {return}
-    testing.expect_value(t,kai_amend(s,vcs.repo_working(&w.repo),"the host's"),"")
+    _,described:=kai_describe(s,"@","the host's")
+    testing.expect_value(t,described,"")
     hosted:=vcs.repo_working(&w.repo)
-    stood,_:=kai_switch(s,nil,"")
-    testing.expect_value(t,stood,"")
+    _,stood:=ka.working_new(w,nil,"",nil)
+    testing.expect_value(t,stood,vcs.Error.None)
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("mine\n"))==nil)
     kai_touched(s,file)
 
@@ -971,7 +972,7 @@ collab_coauthorship_and_agent_turns_record_in_change :: proc(t:^testing.T) {
     host.edits.author=history.EDIT_AUTHOR_USER
 
     testing.expect_value(t,kai_snapshot(&host.s),"")
-    c,e:=vcs.change_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
+    c,e:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
     if !testing.expect_value(t,e,vcs.Error.None) {return}
     testing.expectf(t,len(c.coauthors)==1 && c.coauthors[0]==guest.key,"the guest is a coauthor: %v",c.coauthors)
     task:u64
@@ -980,7 +981,7 @@ collab_coauthorship_and_agent_turns_record_in_change :: proc(t:^testing.T) {
     testing.expectf(t,read && task==TASK,"the agent's turn is recorded: %v",c.attachments)
     testing.expect(t,c.author==host.s.kai.key,"the host signs the change")
     testing.expect_value(t,kai_snapshot(&host.s),"")
-    again,_:=vcs.change_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
+    again,_:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
     testing.expect(t,len(again.coauthors)==1 && len(again.attachments)==1,"nothing is recorded twice")
 }
 
@@ -1359,7 +1360,7 @@ a_host_waits_for_the_edit_and_play_before_sharing_a_loaded_proposal :: proc(t:^t
     collab_host_poll(s,st,k.n.now)
     testing.expect(t,!st.built_late && !st.build_pending && len(st.live.pending)==0 &&
         st.phase==.Updating && st.asked!=k.first && st.peers[1].joined)
-    c,e:=vcs.change_get(&s.store,st.asked,context.temp_allocator)
+    c,e:=vcs.commit_get(&s.store,st.asked,context.temp_allocator)
     testing.expect(t,e==.None && len(c.coauthors)==1 && c.coauthors[0]==k.guest.key)
 }
 
@@ -1482,11 +1483,11 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
     if !testing.expect_value(t,hse,store.Error.None) {return}
     defer store.close(&host_store)
     server:=kai_server_text(&sv)
-    admin:remote.Team
-    if !testing.expect_value(t,remote.team_open(&admin,&host_store),vcs.Error.None) {return}
-    defer remote.team_close(&admin)
-    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
-    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    admin:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&admin,&host_store),vcs.Error.None) {return}
+    defer remote.machine_close(&admin)
+    testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
 
     // Host creates a real Kai project with a large shared asset (64 KiB) and a host-only asset.
@@ -1501,7 +1502,7 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
     hp:=new(ka.Project,a)
     if !testing.expect_value(t,ka.project_create(hp,host_dir,&host_store),vcs.Error.None) {return}
     defer ka.project_close(hp)
-    link,le:=ka.project_join(hp,&admin,org,.Org)
+    link,le:=ka.project_join(hp,&admin,team,.Team)
     if !testing.expect_value(t,le,vcs.Error.None) {return}
     base_rev,_,pe:=ka.publish(hp,&admin,{closing="base"},nil)
     if !testing.expect_value(t,pe,vcs.Error.None) {return}
@@ -1530,32 +1531,32 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         gstore,ge:=store.open(project.path(folder,fmt.tprintf("%s-store",c.name),allocator=a))
         if !testing.expect_value(t,ge,store.Error.None) {return}
         defer store.close(&gstore)
-        gteam:remote.Team
-        if !testing.expect_value(t,remote.team_open(&gteam,&gstore),vcs.Error.None) {return}
-        defer remote.team_close(&gteam)
-        testing.expect_value(t,remote.team_profile_set(&gteam,"Ben",c.name),vcs.Error.None)
+        gteam:remote.Machine
+        if !testing.expect_value(t,remote.machine_open(&gteam,&gstore),vcs.Error.None) {return}
+        defer remote.machine_close(&gteam)
+        testing.expect_value(t,remote.machine_profile_set(&gteam,"Ben",c.name),vcs.Error.None)
 
         ase:remote.Session
-        if !testing.expect_value(t,remote.team_connect(&admin,org,&ase),vcs.Error.None) {return}
-        secret,ie:=remote.invite_make(&ase,org,.Writer,"Ben",3600)
+        if !testing.expect_value(t,remote.machine_connect(&admin,team,&ase),vcs.Error.None) {return}
+        secret,ie:=remote.invite_make(&ase,team,.Writer,"Ben",3600)
         remote.session_close(&ase)
         if !testing.expect_value(t,ie,vcs.Error.None) {return}
-        _,je:=remote.team_join(&gteam,remote.invite_text(server,org,secret))
+        _,je:=remote.machine_join(&gteam,remote.invite_text(server,team,secret))
         if !testing.expect_value(t,je,vcs.Error.None) {return}
 
         local_dir:=project.path(folder,fmt.tprintf("%s-local",c.name),allocator=a)
-        if _,ce:=ka.project_clone_folder(&gstore,&gteam,local_dir,org,link.repo);!testing.expect_value(t,ce,vcs.Error.None) {return}
+        if _,ce:=ka.project_clone_folder(&gstore,&gteam,local_dir,team,link.repo);!testing.expect_value(t,ce,vcs.Error.None) {return}
         gp:=new(ka.Project,a)
         if !testing.expect_value(t,ka.project_open(gp,local_dir,&gstore),vcs.Error.None) {return}
         defer ka.project_close(gp)
         if c.ahead {
             // Pull host's branch first, then add an unpushed local commit on top so guest is strictly ahead.
             gse_pre:remote.Session
-            if !testing.expect_value(t,remote.team_connect(&gteam,org,&gse_pre),vcs.Error.None) {return}
-            testing.expect_value(t,remote.pull_graph(&gse_pre,&gstore,org,link.repo,host_rev,nil),vcs.Error.None)
-            testing.expect_value(t,remote.fetch_files(&gse_pre,&gstore,org,link.repo,host_rev),vcs.Error.None)
+            if !testing.expect_value(t,remote.machine_connect(&gteam,team,&gse_pre),vcs.Error.None) {return}
+            testing.expect_value(t,remote.pull_graph(&gse_pre,&gstore,team,link.repo,host_rev,nil),vcs.Error.None)
+            testing.expect_value(t,remote.fetch_files(&gse_pre,&gstore,team,link.repo,host_rev),vcs.Error.None)
             remote.session_close(&gse_pre)
-            _,sw_err:=ka.switch_to(gp,&gteam,{host_rev},"ahead",nil)
+            _,sw_err:=ka.switch_to(gp,&gteam,{parents={host_rev},onto="main"},nil)
             if !testing.expect_value(t,sw_err,vcs.Error.None) {return}
         }
         personal_code:=fmt.tprintf("package game\npersonal_%s :: 99\n",c.name)
@@ -1567,7 +1568,7 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
 
         // Join host_rev into a disposable live checkout with exclude={"assets"}.
         gse:remote.Session
-        if !testing.expect_value(t,remote.team_connect(&gteam,org,&gse),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.machine_connect(&gteam,team,&gse),vcs.Error.None) {return}
         defer remote.session_close(&gse)
         prog:remote.Progress
         gse.progress=&prog
@@ -1578,8 +1579,8 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         record:vcs.Tree_Export
         defer vcs.export_free(&record)
         exclude:=[1]string{ASSETS_FOLDER}
-        if !testing.expect_value(t,remote.export_revision(&gse,&gstore,org,link.repo,host_rev,live_dir,nil,&record,have={local_working},exclude=exclude[:]),vcs.Error.None) {return}
-        if !testing.expect_value(t,live_assets_fetch(&gse,&gstore,org,link.repo,host_rev,ASSETS_FOLDER),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.export_revision(&gse,&gstore,team,link.repo,host_rev,live_dir,nil,&record,have={local_working},exclude=exclude[:]),vcs.Error.None) {return}
+        if !testing.expect_value(t,live_assets_fetch(&gse,&gstore,team,link.repo,host_rev,ASSETS_FOLDER),vcs.Error.None) {return}
 
         // Verify shared 64 KiB asset was reused from store (not re-downloaded).
         downloaded:=sync.atomic_load(&prog.bytes)
@@ -1617,7 +1618,7 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
             up:=new(ka.Project,a)
             if !testing.expect_value(t,ka.project_create(up,unpub_dir,&host_store),vcs.Error.None) {return}
             defer ka.project_close(up)
-            ulink,ule:=ka.project_join(up,&admin,org,.Org)
+            ulink,ule:=ka.project_join(up,&admin,team,.Team)
             if !testing.expect_value(t,ule,vcs.Error.None) {return}
             target_repo=ulink.repo
             target_rev=vcs.repo_working(&up.workspace.repo)
@@ -1631,27 +1632,27 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         if !testing.expect_value(t,seed_err,store.Error.None) {return}
         testing.expect_value(t,store.commit(&gstore),store.Error.None)
 
-        gteam:remote.Team
-        if !testing.expect_value(t,remote.team_open(&gteam,&gstore),vcs.Error.None) {return}
-        defer remote.team_close(&gteam)
-        testing.expect_value(t,remote.team_profile_set(&gteam,"Ben",tag),vcs.Error.None)
+        gteam:remote.Machine
+        if !testing.expect_value(t,remote.machine_open(&gteam,&gstore),vcs.Error.None) {return}
+        defer remote.machine_close(&gteam)
+        testing.expect_value(t,remote.machine_profile_set(&gteam,"Ben",tag),vcs.Error.None)
         ase:remote.Session
-        if !testing.expect_value(t,remote.team_connect(&admin,org,&ase),vcs.Error.None) {return}
-        secret,ie:=remote.invite_make(&ase,org,.Writer,"Ben",3600)
+        if !testing.expect_value(t,remote.machine_connect(&admin,team,&ase),vcs.Error.None) {return}
+        secret,ie:=remote.invite_make(&ase,team,.Writer,"Ben",3600)
         remote.session_close(&ase)
         if !testing.expect_value(t,ie,vcs.Error.None) {return}
-        _,je:=remote.team_join(&gteam,remote.invite_text(server,org,secret))
+        _,je:=remote.machine_join(&gteam,remote.invite_text(server,team,secret))
         if !testing.expect_value(t,je,vcs.Error.None) {return}
 
         clone_dir:=project.path(folder,fmt.tprintf("missing-%s-cloned",tag),allocator=a)
-        pulled,ce:=ka.project_clone_folder(&gstore,&gteam,clone_dir,org,target_repo,fallback=target_rev)
+        pulled,ce:=ka.project_clone_folder(&gstore,&gteam,clone_dir,team,target_repo,fallback=target_rev)
         if !testing.expect_value(t,ce,vcs.Error.None) {return}
         testing.expectf(t,pulled.bytes<i64(len(shared_payload)),"%s clone reused pre-seeded store object (pulled=%d)",tag,pulled.bytes)
         testing.expect(t,os.is_file(project.path(clone_dir,project.PROJECT_FILE,allocator=a)))
         testing.expect(t,os.is_file(project.path(clone_dir,"assets/shared.bin",allocator=a)))
         // Verify collab_local_project_find locates the newly pulled local project.
         dummy:=Session{store=gstore}
-        found_dir,found_ok:=collab_local_project_find(&dummy,&gteam,org,target_repo,fmt.tprintf("missing-%s-cloned",tag),folder)
+        found_dir,found_ok:=collab_local_project_find(&dummy,&gteam,team,target_repo,fmt.tprintf("missing-%s-cloned",tag),folder)
         testing.expect(t,found_ok && project.path_same(found_dir,clone_dir))
     }
 }

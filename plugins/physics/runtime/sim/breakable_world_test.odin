@@ -2,6 +2,8 @@ package mirai_physics
 
 import "base:runtime"
 import "core:testing"
+import "mirai:std/base"
+import "mirai:std/geom"
 
 // The breakables as state of the world: what a step, a snapshot and a copy do with them.
 
@@ -343,4 +345,62 @@ the_fragments_thrown_off_a_block_on_the_floor_fall_asleep :: proc(t:^testing.T) 
         }
         testing.expectf(t,awake==0,"a block at %v of its breakable thrown by %v N s: %v of %v fragments are still awake after %v steps",c.center,c.impulse,awake,count,LIMIT)
     }
+}
+
+// The frame of a piece is that of its building, metres from it: what falls fast still meets the triangles of
+// the ground, thin or not, once that frame is under them. And debris stands on what is left of the building.
+@(test)
+the_debris_of_a_cut_tower_stays_on_its_stump_and_on_a_ground_of_triangles :: proc(t:^testing.T) {
+    w:=new(World);defer free(w)
+    desc:=world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.hull_capacity=1024,1024,8192,1024
+    desc.mesh_capacity,desc.breakable_capacity,desc.piece_capacity,desc.bond_capacity=1,1,1024,2048
+    if !testing.expect(t,world_init(w,desc)) {return}
+    defer world_destroy(w)
+    mesh,_:=mesh_create(w,{vertices={{-40,0,-40},{40,0,-40},{40,0,40},{-40,0,40}},indices={0,2,1,0,3,2}})
+    body:=BODY_DESC_DEFAULT;body.type=.Static
+    ground:=SHAPE_DESC_DEFAULT;ground.geometry=mesh
+    testing.expect(t,shape_create(w,body_create(w,body),ground)!={})
+    // Four walls of cubes of half a metre, seven metres high, cut askew half way up.
+    centers:[280]Vec3
+    sizes:[280]f32
+    anchors:[280]bool
+    bonds:=make([dynamic]geom.Fracture_Connection,context.temp_allocator)
+    n:=0
+    for y in 0..<14 {for z in 0..<6 {for x in 0..<6 {
+        if x>0 && x<5 && z>0 && z<5 {continue}
+        centers[n],sizes[n],anchors[n]=.5*Vec3{f32(x)-2.5,f32(y)+.5,f32(z)-2.5},.49,y==0
+        for center,at in centers[:n] {if dot(center-centers[n],center-centers[n])<.26 {append(&bonds,geom.Fracture_Connection{u32(at),u32(n),.25})}}
+        n+=1
+    }}}
+    settings:=BREAKABLE_DESC_DEFAULT
+    settings.type,settings.piece_anchors,settings.debris_ticks=.Static,anchors[:],0
+    h,error:=test_bonded_cubes(w,settings,centers[:],bonds[:],sizes[:])
+    _,cut:=breakable_slice(w,h,{0,3.6,0},{.35,1,0})
+    if !testing.expect(t,error==.None && cut) {return}
+    testing.expect_value(t,body_type(w,breakable_body(w,h)),Body_Type.Static)
+    infos:[1024]Piece_Info
+    pieces:=infos[:breakable_pieces(w,h,infos[:])]
+    top:Body_Handle
+    for piece in pieces {if piece.body!={} && piece.group!=0 {top=piece.body}}
+    // The top, lifted, comes apart in the air.
+    body_set_transform(w,top,{0,2.4,0},QUAT_IDENTITY)
+    body_set_velocity(w,top,{.6,.9,0},{0,0,.3})
+    break_apply(w,{breakable=h,piece=-1,kind=.Damage,strain=14,region={point={0,8,0},radius=6}})
+    test_steps(w,240)
+    pieces=infos[:breakable_pieces(w,h,infos[:])]
+    debris,under,inside:=0,0,0
+    box :: proc(w:^World,piece:Piece_Info) -> Aabb {return w.shapes[base.handle_index(base.Handle(piece.shape))].aabb}
+    for piece in pieces {
+        if piece.body=={} || .Debris not_in piece.flags {continue}
+        debris+=1
+        at:=body_center(w,piece.body)
+        under+=int(at.y<0)
+        for other in pieces {
+            if other.body=={} || other.group!=0 {continue}
+            stump:=box(w,other)
+            if at.x>stump.min.x && at.y>stump.min.y && at.z>stump.min.z && at.x<stump.max.x && at.y<stump.max.y && at.z<stump.max.z {inside+=1;break}
+        }
+    }
+    testing.expectf(t,debris>100 && under==0 && inside==0,"of %d pieces of debris %d went under the ground and %d into the stump",debris,under,inside)
 }

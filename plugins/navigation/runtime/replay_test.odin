@@ -84,8 +84,9 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
         for &item in f.builds.replay.published {zone|=item.air && item.status==.Built}
         if p,ok:=core.get(&f.paths,walker);ok {moving|=p.state==.Moving}
         if p,ok:=core.get(&f.paths,jumper);ok {crossing|=p.state==.Crossing}
+        nav_adopt(f)
         for build in f.builds.builds {
-            if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.counter)}
+            if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.ticket.counter)}
         }
         if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&f.w),stage)) {return}
         f.tick=tick
@@ -183,7 +184,7 @@ a_partial_rewind_retires_workers_from_the_future :: proc(t:^testing.T) {
     uid:=f.nav.uid
     if !testing.expect(t,builds_busy(&f.builds) && uid!=0) {return}
     for build in f.builds.builds {
-        if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.counter)}
+        if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.ticket.counter)}
     }
     f.nav.build_tick=0
     f.time={playing=true,resimulating=true,tick=1}

@@ -2,6 +2,7 @@ package destruct
 
 import "core:math/linalg"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
 import "mirai:host"
@@ -43,6 +44,15 @@ a_broken_destructible_draws_each_piece_on_its_body :: proc(t:^testing.T) {
     core.add(&f.tints,e,render.Material_Values{color={0.2,0.4,0.6,0.5}})
     destruct_test_tick(f);destruct_test_tick(f)
     testing.expect_value(t,len(draw(f,&extras,1)),0)
+    // The load brought the mesh of every piece: the break makes none, nor does one like it.
+    ahead:=f.assets.stats.generated
+    testing.expect_value(t,ahead,pieces(destruct_test_view(f),e,nil))
+    twin:=destruct_test_entity(f,config,{{0,100,0},1,{1,1,1}})
+    destruct_test_tick(f)
+    damage(&f.requests,twin,{0,100,0},4,1000)
+    destruct_test_tick(f)
+    testing.expect(t,core.at(&f.states,core.row_of(&f.states,twin)).broken)
+    core.remove(&f.configs,twin);destruct_test_tick(f)
     damage(&f.requests,e,{},4,1000)
     destruct_test_tick(f);destruct_test_tick(f)
     // Where each body is at the last two ticks: what the frames between them draw.
@@ -61,7 +71,7 @@ a_broken_destructible_draws_each_piece_on_its_body :: proc(t:^testing.T) {
     destruct_test_tick(f)
     for &b in bodies[:count] {b.current,_=phys.body_pose(core.ref(&f.physics),b.body)}
     generated:=f.assets.stats.generated
-    testing.expect_value(t,generated,listed)
+    testing.expect_value(t,generated,ahead)
     alphas:=[3]f32{0,0.5,1}
     for alpha,a in alphas {
         instances:=draw(f,&extras,alpha)
@@ -97,15 +107,40 @@ a_broken_destructible_draws_each_piece_on_its_body :: proc(t:^testing.T) {
     // The debris ends, and draws no more.
     for _ in 0..<20 {destruct_test_tick(f)}
     testing.expect_value(t,len(draw(f,&extras,1)),listed-1)
-    // The Material_Slots of the destructible give its own slots, not the interior, the last of the pieces.
-    entry:=entry_find(&f.cache,e)
-    if !testing.expect(t,entry!=nil && entry.slots==2) {return}
-    core.add(&f.slots,e,render.Material_Slots{materials={0={7,1},1={7,2}}})
-    test_world_settle(&f.w)
-    for instance in draw(f,&extras,1) {
-        testing.expectf(t,instance.slot_materials[0]!=0 && instance.slot_materials[1]==0,"the slots of the destructible reach the pieces as %v and %v",instance.slot_materials[0],instance.slot_materials[1])
+    // What the entity shows now reaches the pieces, whose meshes it shares: the material a slot is given, that of
+    // its renderer, and none once they go. The interior is Destructible.interior, else what the first slot shows.
+    materials:[4]base.Asset_Id
+    rows:[4]u32
+    for &material,at in materials {
+        info:=asset.MATERIAL_DEFAULTS;info.metallic=f32(at)*.25
+        material,_=host.assets_material_generate(&f.assets,info)
+        rows[at]=host.assets_material_row(&f.assets,material)+1
+    }
+    config.interior=materials[3]
+    inside:=destruct_test_entity(f,config,{{0,200,0},1,{1,1,1}})
+    destruct_test_tick(f)
+    damage(&f.requests,inside,{0,200,0},4,1000)
+    destruct_test_tick(f);destruct_test_tick(f)
+    Shown :: struct {slots:render.Material_Slots,material:base.Asset_Id,own,interior:u32}
+    for shown in ([?]Shown{{{},{},0,0},{{materials={0=materials[0],1=materials[1]}},{},rows[0],rows[0]},{{},materials[2],rows[2],rows[2]},{{},{},0,0}}) {
+        core.add(&f.slots,e,shown.slots)
+        core.edit(&f.meshes,e).material=shown.material
+        test_world_settle(&f.w)
+        instances:=draw(f,&extras,1)
+        testing.expect(t,len(instances)>listed)
+        of_inside:=0
+        for instance in instances {
+            entry:=entry_find(&f.cache,inside)
+            mine:=false
+            for b in entry.bodies {mine||=instance.object_id==u64(b.entity!=core.NONE?b.entity:inside)}
+            of_inside+=int(mine)
+            want:=mine?[2]u32{0,rows[3]}:[2]u32{shown.own,shown.interior}
+            testing.expectf(t,instance.slot_materials[0]==want[0] && instance.slot_materials[1]==want[1],"%v is drawn with %v, not %v",instance.object_id,[2]u32{instance.slot_materials[0],instance.slot_materials[1]},want)
+        }
+        testing.expect(t,of_inside>0)
     }
     core.remove(&f.slots,e)
+    core.remove(&f.configs,inside);destruct_test_tick(f)
     // A body that came off whose entity is Hidden draws none of its pieces.
     for b in bodies[:count] {
         if b.debris || b.entity==e {continue}
@@ -120,5 +155,13 @@ a_broken_destructible_draws_each_piece_on_its_body :: proc(t:^testing.T) {
     core.add(&f.hidden,e,render.Hidden{})
     test_world_settle(&f.w)
     testing.expect_value(t,len(draw(f,&extras,1)),0)
+    // An edit takes another cut. The renderer keeps the meshes of the one before while a world can go back to
+    // it, and no longer.
+    config.interior={};config.seed+=1
+    core.edit(&f.configs,e)^=config
+    destruct_test_tick(f);destruct_test_tick(f)
+    testing.expect_value(t,f.assets.stats.generated,2*ahead+len(materials))
+    for _ in 0..<int(CUT_KEEP_SECONDS*60)+4 {destruct_test_step(f)}
+    testing.expect_value(t,f.assets.stats.generated,ahead+len(materials))
     testing.expect_value(t,f.problems.count,0)
 }

@@ -9,6 +9,7 @@ import "core:strings"
 import "core:time"
 import "mirai:cook/shaders"
 import "mirai:kai"
+import "mirai:online"
 import "mirai:project"
 import "mirai:store"
 import "mirai:std/base"
@@ -239,14 +240,14 @@ Game_Proof :: struct {
 }
 
 @(private)
-game_receipt :: proc(inputs:string,target:kai.Release_Target,optimized:bool,digest:blake3.Hash) -> string {
-    names:=kai.RELEASE_TARGETS
+game_receipt :: proc(inputs:string,target:online.Release_Target,optimized:bool,digest:blake3.Hash) -> string {
+    names:=online.RELEASE_TARGETS
     hash:=digest
     return fmt.tprintf("%s %s %s %t %s",project.ENGINE_VERSION,names[target],inputs,optimized,
                        string(hex.encode(hash[:],context.temp_allocator)))
 }
 
-game_receipt_write :: proc(folder,inputs:string,target:kai.Release_Target,optimized:bool) -> bool {
+game_receipt_write :: proc(folder,inputs:string,target:online.Release_Target,optimized:bool) -> bool {
     file:=project.path(folder,GAME_RECEIPT,allocator=context.temp_allocator)
     // An unversioned local build must never retain a receipt from a previous build.
     if inputs=="" {return !os.exists(file) || os.remove(file)==nil}
@@ -259,9 +260,9 @@ game_receipt_write :: proc(folder,inputs:string,target:kai.Release_Target,optimi
 
 // Validate the bytes being signed, including platforms supplied by another machine.
 game_archive_check :: proc(archive:string,tree:blake3.Hash,entry,game_id,inputs:string,
-                           target:kai.Release_Target,public:bool,mode:^bool=nil) -> string {
+                           target:online.Release_Target,public:bool,mode:^bool=nil) -> string {
     proof:Game_Proof
-    if err:=release_archive_read(archive,tree,kai.RELEASE_BYTES_MAX,1000000,proof=&proof);err!=.None {
+    if err:=release_archive_read(archive,tree,online.RELEASE_BYTES_MAX,1000000,proof=&proof);err!=.None {
         return fmt.tprintf("Invalid game archive: %v",err)
     }
     m,err:=project.manifest_parse(proof.manifest)

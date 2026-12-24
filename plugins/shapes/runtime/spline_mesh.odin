@@ -69,7 +69,7 @@ spline_mesh_bends :: proc(lay:Spline_Mesh,spline:^volume.Spline,length:f32,out:^
 
 // Keeps the pieces of every Spline_Mesh: those there bend again when the
 // curve changes, and are made again when what they show or collide with does.
-@(step="fixed frame",loops="game editor",stage="simulate",before="shapes_update")
+@(step="fixed",loops="game editor",stage="simulate",before="shapes_update")
 spline_meshes_update :: proc(
     state:^Spline_Meshes,assets:^host.Assets,commands:core.Commands,lays:^core.Table(Spline_Mesh,.Read),splines:^core.Table(volume.Spline,.Read),
     pieces:^core.Table(Spline_Mesh_Piece),bends:^core.Table(Bend),meshes:^core.Table(render.Mesh_Renderer,.Read),slots:^core.Table(render.Material_Slots,.Read),

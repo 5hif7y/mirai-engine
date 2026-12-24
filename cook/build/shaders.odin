@@ -10,6 +10,8 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "mirai:asset"
+import "mirai:cook/cache"
+import ka "mirai:cook/kai"
 import "mirai:cook/shaders"
 import "mirai:project"
 import "mirai:render/abi"
@@ -97,10 +99,14 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
 // the output (shaders_published), before the whole one replaces it.
 // wanted: the kinds of stages compiled although a generation for development
 // leaves them for when something asks (shaders_deferred); a shipped game
-// wants all (abi.DEFERRED_ALL).
+// wants all (abi.DEFERRED_ALL). store_root: the store of the stages compiled
+// (shaders.Options.store_root). source: the team's cache its caller keeps open
+// until the job ends; without one, a generation that has to look for its stages
+// opens that of the project's team.
 shaders_start :: proc(
     p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},launch:=false,
     allocator:=context.allocator,backends:shaders.Backends={},wanted:abi.Deferred_Stages={},
+    store_root:="",source:=cache.Source{},
 ) -> ^Shaders_Job {
     job:=new(Shaders_Job,allocator)
     job.allocator=allocator
@@ -122,6 +128,8 @@ shaders_start :: proc(
     if status!=.Running {return finish(job,status,problem)}
     job.options=options
     job.options.progress=&job.progress
+    job.options.store_root=strings.clone(store_root,a)
+    job.options.cache_source,job.options.team_cache=source,ka.team_cache_open
     if len(first)>0 {
         folder,error:=os.make_directory_temp("","mirai-shaders-first-*",a)
         if error!=nil {return finish(job,.Failed,"the folder of the first stages could not be made")}

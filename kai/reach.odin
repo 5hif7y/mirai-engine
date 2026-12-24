@@ -15,8 +15,8 @@ import "mirai:store"
 // What an object of a walk is, and so what it names.
 @(private)
 Walk_Kind :: enum u8 {
-    Change,Folder,Conflict,File, // a project's history: a file is bytes with no Kai kind
-    Told,                        // what a server said of an org or of a repository
+    Commit,Folder,Conflict,File, // a project's history: a file is bytes with no Kai kind
+    Told,                        // what a server said of a team or of a repository
 }
 
 @(private)
@@ -45,7 +45,7 @@ walk_make :: proc(s:^store.Store,whole:bool) -> Walk {
 @(private)
 ref_item :: proc(s:^store.Store,address:store.Hash) -> Walk_Item {
     #partial switch object_kind(s,address) {
-    case .Change: return {address,.Change}
+    case .Commit: return {address,.Commit}
     case .Told: return {address,.Told}
     }
     return {address,.File}
@@ -56,10 +56,10 @@ ref_item :: proc(s:^store.Store,address:store.Hash) -> Walk_Item {
 walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
     s:=w.s
     switch item.kind {
-    case .Change:
-        c,e:=change_get(s,item.address,context.temp_allocator)
+    case .Commit:
+        c,e:=commit_get(s,item.address,context.temp_allocator)
         if e!=.None {return}
-        for p in c.parents {append(stack,Walk_Item{p,.Change})}
+        for p in c.parents {append(stack,Walk_Item{p,.Commit})}
         append(stack,Walk_Item{c.tree,.Folder})
         for a in c.attachments {append(stack,Walk_Item{a.object,.File})}
     case .Folder:
@@ -78,7 +78,7 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
     case .Told:
         revisions,_,e:=told_read(s,item.address,context.temp_allocator)
         if e!=.None {return}
-        for r in revisions {append(stack,Walk_Item{r,.Change})}
+        for r in revisions {append(stack,Walk_Item{r,.Commit})}
     case .File:
     }
 }
@@ -116,14 +116,14 @@ walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) 
     }
 }
 
-// The Kai objects reachable from revisions: changes, their parents, their
+// The Kai objects reachable from revisions: commits, their parents, their
 // trees, folders, conflicts and files, and the objects they attach. present
 // gets those whole in the store, missing those that are not (what lies under
 // them is not walked): an object whose root arrived and part of whose chunks
 // are still coming is missing, so a pull cut midway never reads as complete.
 closure_walk :: proc(s:^store.Store,revisions:[]Revision,present,missing:^[dynamic]store.Hash) {
     roots:=make([dynamic]Walk_Item,0,len(revisions),context.temp_allocator)
-    for r in revisions {append(&roots,Walk_Item{r,.Change})}
+    for r in revisions {append(&roots,Walk_Item{r,.Commit})}
     w:=walk_make(s,true)
     here:=make([dynamic]Walk_Item,context.temp_allocator)
     lacking:=make([dynamic]Walk_Item,context.temp_allocator)
@@ -174,15 +174,15 @@ node_whole :: proc(s:^store.Store,address:store.Hash,buffer:[]u8,depth:int) -> b
 
 // What a push, a pull and a server's check of a head walk of a project's
 // history: the objects some revisions reach that others do not, each once,
-// by what they are. A change and a folder are read to find what they name, so
+// by what they are. A commit and a folder are read to find what they name, so
 // one that is not here ends in missing and nothing under it is walked; a file
 // names nothing and is listed whether it is here or not.
 Span :: struct {
     seen:map[Walk_Item]struct{}, // by address and kind: bytes walked as a file are still read where an entry names them as a record
-    changes:[dynamic]Revision,   // a change before its parents
+    commits:[dynamic]Revision,   // a commit before its parents
     folders:[dynamic]store.Hash, // folders and conflicts, each before what it names
     files:[dynamic]store.Hash,   // files and attachments
-    missing:[dynamic]store.Hash, // changes, folders and conflicts that are not here
+    missing:[dynamic]store.Hash, // commits, folders and conflicts that are not here
     obliterated:[]store.Hash,    // sorted: files removed from the repository for good, which files leaves out; its setter's
     stack:[dynamic]Walk_Item,
     tree:[dynamic]Tree_Entry,
@@ -192,59 +192,59 @@ Span :: struct {
 span_make :: proc(allocator:=context.temp_allocator) -> Span {
     return {
         seen=make(map[Walk_Item]struct{},allocator=allocator),
-        changes=make([dynamic]Revision,allocator),folders=make([dynamic]store.Hash,allocator),
+        commits=make([dynamic]Revision,allocator),folders=make([dynamic]store.Hash,allocator),
         files=make([dynamic]store.Hash,allocator),missing=make([dynamic]store.Hash,allocator),
         stack=make([dynamic]Walk_Item,allocator),tree=make([dynamic]Tree_Entry,allocator),terms=terms_make(Term,allocator),
     }
 }
 
-// Leaves out of the walks that follow every change revisions reach, and the
+// Leaves out of the walks that follow every commit revisions reach, and the
 // trees of revisions themselves: what the other end of a push or a pull is
 // known to hold.
 span_skip :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
     for revision in revisions {
-        if c,e:=change_get(s,revision,context.temp_allocator);e==.None {span_tree(s,r,c.tree,false)}
+        if c,e:=commit_get(s,revision,context.temp_allocator);e==.None {span_tree(s,r,c.tree,false)}
     }
-    changes:=make([dynamic]Revision,context.temp_allocator)
-    append(&changes,..revisions)
-    for len(changes)>0 {
-        revision:=pop(&changes)
-        if (Walk_Item{revision,.Change}) in r.seen {continue}
-        r.seen[{revision,.Change}]={}
-        if c,e:=change_get(s,revision,context.temp_allocator);e==.None {append(&changes,..c.parents)}
+    commits:=make([dynamic]Revision,context.temp_allocator)
+    append(&commits,..revisions)
+    for len(commits)>0 {
+        revision:=pop(&commits)
+        if (Walk_Item{revision,.Commit}) in r.seen {continue}
+        r.seen[{revision,.Commit}]={}
+        if c,e:=commit_get(s,revision,context.temp_allocator);e==.None {append(&commits,..c.parents)}
     }
 }
 
-// Whether the walks so far reached the change revision.
-span_reached :: proc(r:^Span,revision:Revision) -> bool {return Walk_Item{revision,.Change} in r.seen}
+// Whether the walks so far reached the commit revision.
+span_reached :: proc(r:^Span,revision:Revision) -> bool {return Walk_Item{revision,.Commit} in r.seen}
 
 // Walks what revisions reach that the walks before did not.
 span_history :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
-    changes:=make([dynamic]Revision,context.temp_allocator)
-    append(&changes,..revisions)
-    for len(changes)>0 {
-        revision:=pop(&changes)
-        if revision=={} || (Walk_Item{revision,.Change}) in r.seen {continue}
-        r.seen[{revision,.Change}]={}
-        c,e:=change_get(s,revision,context.temp_allocator)
+    commits:=make([dynamic]Revision,context.temp_allocator)
+    append(&commits,..revisions)
+    for len(commits)>0 {
+        revision:=pop(&commits)
+        if revision=={} || (Walk_Item{revision,.Commit}) in r.seen {continue}
+        r.seen[{revision,.Commit}]={}
+        c,e:=commit_get(s,revision,context.temp_allocator)
         if e!=.None {
             append(&r.missing,revision)
             continue
         }
-        append(&r.changes,revision)
+        append(&r.commits,revision)
         span_tree(s,r,c.tree,true)
         for a in c.attachments {
             if (Walk_Item{a.object,.File}) in r.seen || hash_listed(r.obliterated,a.object) {continue}
             r.seen[{a.object,.File}]={}
             append(&r.files,a.object)
         }
-        append(&changes,..c.parents)
+        append(&commits,..c.parents)
     }
 }
 
 // Walks the tree of one revision alone: what a checkout of it reads.
 span_checkout :: proc(s:^store.Store,r:^Span,revision:Revision) -> Error {
-    c:=change_get(s,revision,context.temp_allocator) or_return
+    c:=commit_get(s,revision,context.temp_allocator) or_return
     span_tree(s,r,c.tree,true)
     return .None
 }
@@ -257,7 +257,7 @@ span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
 // What span_checkout collects of the entries of revision's tree at the paths
 // only holds (only_holds), with the folders on their way.
 span_paths :: proc(s:^store.Store,r:^Span,revision:Revision,only:[]string) -> Error {
-    c:=change_get(s,revision,context.temp_allocator) or_return
+    c:=commit_get(s,revision,context.temp_allocator) or_return
     paths_walk(s,r,c.tree,"",only,0)
     return .None
 }
@@ -376,7 +376,7 @@ node_lacking :: proc(s:^store.Store,bytes:[]u8,nodes,leaves:^[dynamic]store.Hash
 // How many objects target reaches, beyond what known reach, are not whole in
 // s: what a server asks before a ref moves to target, so no ref ever names a
 // history with a hole. A file of obliterated (sorted) is a hole the
-// repository declares, never one that lacks. Unauthorized when a change among
+// repository declares, never one that lacks. Unauthorized when a commit among
 // them is not signed by its author.
 history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision,obliterated:[]store.Hash=nil) -> (lacking:int,error:Error) {
     r:=span_make()
@@ -384,13 +384,13 @@ history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision,oblitera
     span_skip(s,&r,known)
     span_history(s,&r,{target})
     lacking=len(r.missing)
-    for revision in r.changes {
-        bytes,e:=object_get(s,revision,.Change,context.temp_allocator)
+    for revision in r.commits {
+        bytes,e:=object_get(s,revision,.Commit,context.temp_allocator)
         if e!=.None {
             lacking+=1
             continue
         }
-        verified:=change_verify(bytes)
+        verified:=commit_verify(bytes)
         delete(bytes,context.temp_allocator)
         if !verified {return 0,.Unauthorized}
     }
@@ -458,8 +458,8 @@ Tombstones :: struct {
 // refs and the chunks of objects, not the links inside Kai records: the
 // operations each repository's log reaches (op_retained) and their views, and
 // everything the refs of every other namespace reach (reach.odin): the
-// versions of each org, the closures of the changes the views and the shared
-// bookmarks name, and every object of the outputs of the derived data kept;
+// versions of each team, the closures of the commits the views and the shared
+// branches name, and every object of the outputs of the derived data kept;
 // but the files of gone that only the roots of their repository reach.
 store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=nil) -> Error {
     namespaces,e:=store.ref_namespaces(s,context.temp_allocator)
@@ -499,11 +499,11 @@ store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=ni
             v:View
             view_init(&v,context.temp_allocator)
             if view_get(s,o.view,&v)!=.None {continue}
-            for h in v.heads {append(roots,Walk_Item{h,.Change})}
-            for x in v.workspaces {append(roots,Walk_Item{x.revision,.Change})}
-            for b in v.bookmarks {
-                for r in b.terms.adds {append(roots,Walk_Item{r,.Change})}
-                for r in b.terms.removes {append(roots,Walk_Item{r,.Change})}
+            for h in v.heads {append(roots,Walk_Item{h,.Commit})}
+            for x in v.workspaces {append(roots,Walk_Item{x.revision,.Commit})}
+            for b in v.branches {
+                for r in b.terms.adds {append(roots,Walk_Item{r,.Commit})}
+                for r in b.terms.removes {append(roots,Walk_Item{r,.Commit})}
             }
         }
     }

@@ -90,8 +90,8 @@ proposal_base :: proc(t:^testing.T,host,guest:^Proposal_End,path:="",text:="",te
     tree,te:=vcs.tree_build(db,files[:])
     if !testing.expect_value(t,te,vcs.Error.None) {return}
     identity,_:=vcs.machine_identity(db)
-    change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=identity.key}
-    rev,e:=vcs.change_put(db,&change,&identity)
+    commit:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),tree=tree,author=identity.key}
+    rev,e:=vcs.commit_put(db,&commit,&identity)
     if !testing.expect_value(t,e,vcs.Error.None) {return}
     testing.expect_value(t,store.commit(db),store.Error.None)
     hs:=collab_state(&host.s)
@@ -139,7 +139,7 @@ proposal_deliver :: proc(from,to:^Proposal_End) -> int {
         delete(message)
         count+=1
     }
-    if b.role==.Host && b.org=={} {proposal_load(&to.s)}
+    if b.role==.Host && b.team=={} {proposal_load(&to.s)}
     clear(&peer.out)
     peer.head=0
     return count
@@ -816,14 +816,14 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
             w:=Live_Work{storage=&s.store,revision=hs.revision}
             w.changes=slice.clone_to_dynamic([]Live_Change{change},context.temp_allocator)
             if !testing.expect_value(t,live_draft_make(&w),"") {return}
-            c,_:=vcs.change_get(&s.store,w.draft.revision,context.temp_allocator)
+            c,_:=vcs.commit_get(&s.store,w.draft.revision,context.temp_allocator)
             c.author=writer.key
-            w.draft.revision,_=vcs.change_put(&s.store,&c,&writer)
+            w.draft.revision,_=vcs.commit_put(&s.store,&c,&writer)
             if !testing.expect_value(t,live_submit(sender,.Code,{change},w.draft),"") {return}
         } else if !testing.expect_value(t,proposal_submit(sender,i==1?.Import:.Code,{change}),"") {return}
         if sender!=s {testing.expect_value(t,proposal_deliver(guest,host),1)}
     }
-    hs.org,hs.repo={0=1},{0=2}
+    hs.team,hs.repo={0=1},{0=2}
     if !testing.expect_value(t,len(hs.live.pending),4) {return}
     proposal_checked(t,host,&hs.live.pending[0])
     if !testing.expect_value(t,live_install(s,&hs.live.pending[0]),"") {return}
@@ -833,7 +833,7 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
     if !testing.expect(t,live_reopen_pass(s,{"--built"},&args)) {return}
     r:Live_Reopen
     if !testing.expect(t,live_reopen_read(&r,args[1]) && r.proposals!={}) {return}
-    c,read:=vcs.change_get(&s.store,vcs.repo_working(&kai_workspace(s).repo),context.temp_allocator)
+    c,read:=vcs.commit_get(&s.store,vcs.repo_working(&kai_workspace(s).repo),context.temp_allocator)
     testing.expect(t,read==.None && len(c.coauthors)==1 && c.coauthors[0]==hs.peers[1].key)
     live_activation_end(s,hs,"")
     // Simulate losing every queued datagram at process exit.
@@ -890,38 +890,38 @@ import "core:testing"
 merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
 `)
     guest.s.store,_=store.open(base.test_folder(t,"live-proposal-writer"))
-    admin,writer:remote.Team
-    if !testing.expect_value(t,remote.team_open(&admin,&host.s.store),vcs.Error.None) {return}
-    defer remote.team_close(&admin)
-    if !testing.expect_value(t,remote.team_open(&writer,&guest.s.store),vcs.Error.None) {return}
-    defer remote.team_close(&writer)
-    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
-    testing.expect_value(t,remote.team_profile_set(&writer,"Ben","Desk"),vcs.Error.None)
+    admin,writer:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&admin,&host.s.store),vcs.Error.None) {return}
+    defer remote.machine_close(&admin)
+    if !testing.expect_value(t,remote.machine_open(&writer,&guest.s.store),vcs.Error.None) {return}
+    defer remote.machine_close(&writer)
+    testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    testing.expect_value(t,remote.machine_profile_set(&writer,"Ben","Desk"),vcs.Error.None)
     server:=kai_server_text(&sv)
-    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:=vcs.random_id(vcs.Repo_Id)
     se,ge:remote.Session
-    if !testing.expect_value(t,remote.team_connect(&admin,org,&se),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&admin,team,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
-    if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo,name="game",access=.Org}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&se,org,.Writer,"Ben",3600)
+    if !testing.expect_value(t,remote.repo_set(&se,team,{id=repo,name="game",access=.Team}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,team,.Writer,"Ben",3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    _,je:=remote.team_join(&writer,remote.invite_text(server,org,secret))
+    _,je:=remote.machine_join(&writer,remote.invite_text(server,team,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.team_connect(&writer,org,&ge),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&writer,team,&ge),vcs.Error.None) {return}
     defer remote.session_close(&ge)
     rev:=hs.revision
-    if !testing.expect_value(t,remote.push_head(&se,&host.s.store,org,repo,rev,nil),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.pull_graph(&ge,&guest.s.store,org,repo,rev,nil),vcs.Error.None) {return}
-    parent,_:=vcs.change_get(&host.s.store,rev,a)
+    if !testing.expect_value(t,remote.push_head(&se,&host.s.store,team,repo,rev,nil),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.pull_graph(&ge,&guest.s.store,team,repo,rev,nil),vcs.Error.None) {return}
+    parent,_:=vcs.commit_get(&host.s.store,rev,a)
     files:=make([dynamic]vcs.File,a)
     testing.expect_value(t,vcs.tree_files(&host.s.store,parent.tree,&files,a),vcs.Error.None)
     for f in files {
         if strings.has_prefix(f.path,"assets/") {continue}
-        if !testing.expect_value(t,remote.fetch_objects(&ge,&guest.s.store,org,repo,{f.address},rev),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.fetch_objects(&ge,&guest.s.store,team,repo,{f.address},rev),vcs.Error.None) {return}
     }
-    hs.org,gs.org,hs.repo,gs.repo,gs.revision=org,org,repo,repo,rev
+    hs.team,gs.team,hs.repo,gs.repo,gs.revision=team,team,repo,repo,rev
     hs.peers[1].key=writer.identity.key
     join :: proc(w:^Live_Work) {
         thread.join(w.thread)
@@ -982,14 +982,14 @@ merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
         if !testing.expect_value(t,len(hs.live.pending),1) {return}
         p:=&hs.live.pending[0]
         ref:=live_ref(p.draft.revision)
-        draft,err:=remote.ephemeral_get(&se,org,repo,ref)
+        draft,err:=remote.ephemeral_get(&se,team,repo,ref)
         if !testing.expect(t,err==.None && draft.author==writer.identity.key && len(p.message)==LIVE_DRAFT_BYTES) {return}
         invalid:=slice.clone(p.message,a)
         invalid[len(invalid)-1]~=1
         _,why:=live_parse(&host.s,invalid)
         testing.expect(t,why!="")
         testing.expect(t,live_hold(&host.s,hs,1,p.their,invalid[:len(invalid)-1])!="")
-        wrong:=Live_Work{storage=&host.s.store,org=org,repo=repo,draft=p.draft,author=admin.identity.key}
+        wrong:=Live_Work{storage=&host.s.store,team=team,repo=repo,draft=p.draft,author=admin.identity.key}
         testing.expect_value(t,live_draft_read(&wrong),"Invalid Kai draft")
         if !testing.expect_value(t,live_validate(&host.s,hs,p),"") {return}
         join(p.work)
@@ -1009,7 +1009,7 @@ merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
         testing.expect_value(t,proposal_deliver(host,guest),1)
         for w in gs.live.dropping {if w!=nil {join(w)}}
         live_drafts_poll(&gs.live)
-        _,gone:=remote.ephemeral_get(&se,org,repo,ref)
+        _,gone:=remote.ephemeral_get(&se,team,repo,ref)
         testing.expect_value(t,gone,vcs.Error.Missing)
     }
 }

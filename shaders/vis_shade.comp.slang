@@ -54,7 +54,8 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     }
 #endif
     Raster_Input input;
-    Fragment f = visibility_surface(own, float2(pixel) + 0.5, input);
+    float3 plane;
+    Fragment f = visibility_surface(own, float2(pixel) + 0.5, input, plane);
     if (params.output >= 2u) {
         // Visibility_Output: simulation reads roughness, other readers see material flags.
         uint flags = params.output == 2u ? gbuffer_unorm(f.values.roughness, 8u)
@@ -62,5 +63,5 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         normal_out[pixel] = gbuffer_normal_pack(f.normal, flags);
         return;
     }
-    image_out[pixel] = visibility_light(f, input, int2(pixel));
+    image_out[pixel] = visibility_light(f, input, plane, int2(pixel));
 }

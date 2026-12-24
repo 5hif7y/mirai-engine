@@ -60,7 +60,6 @@ read_exact :: proc(file:^os.File,buffer:[]u8,offset:i64) -> Error {
 }
 
 // The address of parts given one after another, as if they were one run of bytes.
-@(private)
 address_of_parts :: proc "contextless" (parts:[]([]u8)) -> Hash {
     hasher:blake3.Hasher
     for part in parts {blake3.update(&hasher,part)}

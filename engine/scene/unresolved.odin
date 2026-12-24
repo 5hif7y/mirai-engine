@@ -153,5 +153,7 @@ references_release :: proc(w:core.World_Ref,inside,gone:[]bool) {
 scene_references :: proc(world:core.World_Ref,unresolved:^Unresolved_References,ids:^core.Table(core.Id,.Read)) {
     seen:=unresolved.ids
     if len(unresolved.items)==0 || !core.touched(ids,&seen) {return}
+    before:=unresolved.written
     references_resolve(world)
+    if unresolved.written!=before {core.prediction_fence_section(world)}
 }

@@ -1526,3 +1526,21 @@ opaque_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^test
 	}
 	testing.expect_value(t, surface_needs(s, nil), sheet + coat)
 }
+
+// Many ranges returned at once leave the pool as returning them one by one does.
+@(test)
+ranges_joined_at_once_are_those_released_one_by_one :: proc(t: ^testing.T) {
+	pools: [2][dynamic]u32
+	free: [2][dynamic]Pool_Range
+	defer for i in 0..<2 {delete(pools[i]); delete(free[i])}
+	for &pool in pools {resize(&pool, 100)}
+	for &ranges in free {append(&ranges, Pool_Range{40, 10})}
+	for range in ([]Pool_Range{{90, 10}, {10, 5}, {50, 10}, {30, 10}, {80, 10}, {0, 3}}) {
+		pool_release(&pools[0], &free[0], range.first, range.count)
+		append(&free[1], range)
+	}
+	pool_free_join(&pools[1], &free[1])
+	slice.sort_by(free[0][:], proc(a, b: Pool_Range) -> bool {return a.first < b.first})
+	testing.expect(t, len(pools[1]) == 80 && len(pools[0]) == 80)
+	testing.expect(t, slice.equal(free[0][:], free[1][:]) && slice.equal(free[1][:], []Pool_Range{{0, 3}, {10, 5}, {30, 30}}))
+}

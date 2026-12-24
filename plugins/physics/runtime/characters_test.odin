@@ -230,3 +230,30 @@ a_ghosted_character_collides_with_nothing_and_a_ray_still_hits_it :: proc(t:^tes
     testing.expect(t,active)
     testing.expectf(t,again.entity==ghost,"walking, the query of a move meets it: %v",again.entity)
 }
+
+@(test)
+a_newly_held_body_never_takes_an_unheld_step :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    f.gravity={0,-9.81,0}
+    box:=physics_test_box(f,{5,5,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    walker:=core.create(&f.entities)
+    core.add(&f.transforms,walker,core.Transform{{0,5,0},1,{1,1,1}})
+    core.add(&f.colliders,walker,collider_character())
+    core.add(&f.characters,walker,character_default())
+    for e in ([2]core.Entity{box,walker}) {
+        core.add(&f.section_held,e,scene.Section_Held{})
+        core.add(&f.bodies,e,core.Motion{linear={0,-3,0}})
+    }
+    physics_test_settle(f)
+    queries:core.World_Queries
+    physics_prepare(&f.state,core.ref(&f.settings),&queries,&f.app.jobs,&f.problems)
+    physics_section_holds(&f.state,core.read(&f.section_held),core.read(&f.rigids))
+    physics_test_step(f)
+    for e in ([2]core.Entity{box,walker}) {
+        testing.expect_value(t,physics_test_pose(f,e).position.y,f32(5))
+        testing.expect(t,!core.entity_off(&f.entities,e))
+    }
+}

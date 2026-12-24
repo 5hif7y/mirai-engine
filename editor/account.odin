@@ -8,20 +8,21 @@ import "mirai:cook/build"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
+import "mirai:online"
 import "mirai:std/base"
 import "mirai:ui"
 
 ACCOUNT_LOSS :: "If you lose every approved device and all recovery codes, you lose access to your account."
 
 Account_View :: struct {
-    task,view,reply,codes,match,catalog,billing:^Account_Task,
+    task,view,reply,codes,match,catalog:^Account_Task,
     catalog_problem:string,
     visible,refresh,custom,edit_name:bool,
     mode:enum {Create,Pair,Recover},
     display:[vcs.NAME_MAX]u8,
     display_len:int,
     edit_device,link_device,add_friend,show_blocked,show_key:bool,
-    handle,friend:[vcs.HANDLE_MAX+1]u8,
+    handle,friend:[online.HANDLE_MAX+1]u8,
     handle_len,friend_len:int,
     recover:[32]u8,
     recover_len:int,
@@ -75,7 +76,7 @@ account_labels :: proc(q:^Account_Task) {
     r.blocked=0
     for f,i in q.friends.friends {
         if f.status==.Blocked {r.blocked+=1}
-        state:=[vcs.Friend_Status]string{.Incoming="Friend request",.Outgoing="Request sent",
+        state:=[online.Friend_Status]string{.Incoming="Friend request",.Outgoing="Request sent",
             .Accepted=f.online?"Online":"Offline",.Blocked="Blocked"}
         friends[i]=fmt.tprintf("@%s",f.handle)
         if status:=state[f.status];status!="" {
@@ -99,7 +100,7 @@ account_server :: proc(t:^Kai_Team) -> string {
 }
 
 account_codes_confirm :: proc(a:^Account_View) {
-    remote.account_codes_saved(&a.codes.registration)
+    online.account_codes_saved(&a.codes.registration)
     // Labels still reference the arena until the confirmation frame is painted.
     account_task_free(a.reply)
     a.reply,a.codes=a.codes,nil
@@ -130,7 +131,6 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.task=nil
         editor_ui_wake(s)
         switch {
-        case q.method=="team.billing": billing_finish(s,t,q)
         case q.method=="explore.list":
             account_task_free(a.catalog)
             a.catalog=q
@@ -175,10 +175,10 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
                     copy(a.approving[:],q.me.pending[0].request_id)
                 }
             }
-            if q.me.user_id!="" && t.team.name=="" {
+            if q.me.user_id!="" && t.machine.name=="" {
                 for d in q.me.devices {
                     if d.current {
-                        if remote.team_profile_set(&t.team,q.me.display_name,d.device_name)==.None {
+                        if remote.machine_profile_set(&t.machine,q.me.display_name,d.device_name)==.None {
                             t.reread=true
                         }
                         break
@@ -313,7 +313,7 @@ account_form :: proc(s:^Session,t:^Kai_Team) {
             s.projects.advanced=true
         }
     } else if ui.button(ctx,ui.id(ctx,"account_submit",0),{label=action,variant="accent",width=-1,height=40,center=true,disabled=a.task!=nil || username=="" || device=="" || a.mode==.Recover && a.recover_len!=32}).clicked {
-        handle,valid:=vcs.account_handle(kai_typed(a.handle[:],a.handle_len),true)
+        handle,valid:=online.account_handle(kai_typed(a.handle[:],a.handle_len),true)
         if !valid {notify(s,"Choose an available username of 3-24 letters, digits, _ or -. Start with a letter."); return}
         common:=fmt.tprintf(`"handle":%s,"device":%s`,kai_quote(handle),kai_quote(device))
         switch a.mode {
@@ -470,7 +470,7 @@ account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
         launcher_empty(ctx,ui.icon_user(u8(User_Icon.Users)),"No friends yet")
     }
     shown:=false
-    for section in ([3]vcs.Friend_Status{.Incoming,.Accepted,.Blocked}) {
+    for section in ([3]online.Friend_Status{.Incoming,.Accepted,.Blocked}) {
         if section==.Blocked {
             if v.labels.blocked==0 {break}
             if ui.button(ctx,ui.id(ctx,"show_blocked"),{label="Blocked",

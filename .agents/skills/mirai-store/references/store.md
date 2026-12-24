@@ -50,7 +50,7 @@
   it was set or last read (refreshed at most every `CACHE_TOUCH`).
 - One policy (`Cache_Policy`) serves the Kai hub and `asset.store_sweep`: refs older than `ttl` go;
   over `budget` bytes, the oldest go until a margin below it is free.
-- The machine sweep runs in `mirai kai workspace prune`, in the prune of `kai.workspace`, when
+- The machine sweep runs in `mirai kai clean`, in `kai.clean`, when
   obliterate reclaims and, at most daily, in a build closing its store. It defaults to 14 days and
   20 GiB (`asset.MACHINE_CACHE`). The engine's `.mirai/settings.mirai` overrides it:
   `{"Cache_Settings": {"unused_days": 30, "budget_gib": 50}}` (0 disables either rule).

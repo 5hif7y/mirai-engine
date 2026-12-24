@@ -42,7 +42,7 @@ Engine, plugin and project libraries and compiled shader stages live in the mach
 deduplicated by chunk. A hit is decoded beside its destination and renamed: a library always loads
 from a file of its own, never from the store. The sweep of the machine collects them ([store
 caches](../../mirai-store/references/store.md#caches)) when a build closes, at most daily;
-`MIRAI_CACHE_SWEEP=0` leaves it to `mirai kai workspace prune`.
+`MIRAI_CACHE_SWEEP=0` leaves it to `mirai kai clean`.
 
 ### Turns between processes
 

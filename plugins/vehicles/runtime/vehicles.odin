@@ -158,7 +158,7 @@ vehicle_step :: proc(e:core.Entity,vehicle:Vehicle,controls:^core.Table(Vehicle_
     }
     // Each control closes half of its way in smoothing seconds.
     closed:f32=1
-    if vehicle.smoothing>0 {closed=1-math.exp(-math.LN2*dt/vehicle.smoothing)}
+    if vehicle.smoothing>0 {closed=1-mm.exp_det(-math.LN2*dt/vehicle.smoothing)}
     next:=now^
     next.throttle+=(asked.throttle-next.throttle)*closed
     next.steer+=(asked.steer-next.steer)*closed

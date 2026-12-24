@@ -15,11 +15,11 @@ import "mirai:std/base"
 import "mirai:ui"
 
 // What the launcher does to a project of this machine without a terminal: it
-// takes the org's main into its Kai workspace (Pull), removes what its
+// takes the team's main into its Kai workspace (Pull), removes what its
 // builds left, and moves its folder to the Trash once a snapshot keeps its
 // working copy in the store. The right-click menu of a row reaches each.
 
-// Takes the org's main into the workspace at folder, as a job: a pull, which
+// Takes the team's main into the workspace at folder, as a job: a pull, which
 // says what it did.
 projects_pull :: proc(s:^Session,folder:string) {
     if message:=kai_job_start(s,{kind=.Pull_Folder,folder=folder});message!="" {notify(s,message)}
@@ -111,7 +111,7 @@ projects_retry_clean :: proc(s:^Session) {
 }
 
 // Asks to confirm the removal of the local copy at folder; a Kai workspace is
-// snapshotted first, so the confirmation says what no org has of it.
+// snapshotted first, so the confirmation says what no team has of it.
 projects_remove_ask :: proc(s:^Session,folder:string) {
     p:=s.projects
     absolute:=project.path_absolute(folder,context.temp_allocator)
@@ -148,7 +148,7 @@ projects_set_aside :: proc(s:^Session,folder:string) -> (aside:ka.Set_Aside,why:
 }
 
 // Moves the local copy at folder to the Trash after a snapshot keeps its
-// working copy in the store, drops the link of a last workspace to its org's
+// working copy in the store, drops the link of a last workspace to its team's
 // repository, so All projects offers to pull it again, and removes it from
 // the recent projects: "" or why nothing was removed.
 projects_remove_local :: proc(s:^Session,folder:string) -> string {
@@ -165,7 +165,7 @@ projects_remove_local :: proc(s:^Session,folder:string) -> string {
     if !platform.trash(absolute) {return fmt.tprintf("%s could not be moved to the Trash: nothing was removed",absolute)}
     if kai && aside.linked && aside.alone {
         if t,_:=kai_team_of(s);t!=nil {
-            if e:=remote.team_unlink(t,aside.repo);e!=.None {notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))}
+            if e:=remote.machine_unlink(t,aside.repo);e!=.None {notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))}
         }
     }
     for i:=project.recent_count(&p.recent)-1;i>=0;i-=1 {
@@ -222,7 +222,7 @@ projects_row_menu :: proc(s:^Session) {
                     if row.has_size {ui.label(ctx,base.text_get(p.rows[index].size[:]),small,muted)}
                 }
             }
-            if text,tone,tip:=kai_sync_text(row.sync,row.main_here);text!="" {
+            if text,tone,tip:=kai_sync_text(row.sync,base.text_get(row.branch[:]),row.main_here);text!="" {
                 kai_chip(ctx,ui.id(ctx,"project_sync",index),text,tone,tip=tip,bare=true)
             }
         }
@@ -245,7 +245,7 @@ projects_row_menu :: proc(s:^Session) {
 }
 
 // The confirmation of Remove local copy: the folder, what Kai kept of it and
-// what no org has.
+// what no team has.
 projects_remove_build :: proc(s:^Session) {
     p:=s.projects
     g:=s.gui

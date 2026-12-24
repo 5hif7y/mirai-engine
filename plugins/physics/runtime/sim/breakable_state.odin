@@ -21,14 +21,17 @@ Breakable_Pose :: struct {
 // Packed records can start at any byte in a journal. A cut creates two consecutive
 // pieces, front first. Its plane and parent are shared. Bond centers are inherited
 // unchanged from the two original pieces, even through repeated cuts.
-@(private) BREAK_STATE_FORMAT :: u32(0x024b5242) // BRK, version 2
+@(private) BREAK_STATE_FORMAT :: u32(0x034b5242) // BRK, version 3
 @(private) BOND_BROKEN :: u32(1<<31) // piece ordinals fit in a nonnegative i32
-@(private) Break_State_Header :: struct #packed {format,pieces,connections,original,revision:u32}
+@(private) Break_State_Header :: struct #packed {
+    format,pieces,connections,original,revision:u32,
+    load:u32, // 0: its loads were not taken; 1: no wave waits; else the ticks until it, plus 2
+}
 @(private) Break_State_Piece :: struct #packed {remaining:u64,group:u32,flags:Piece_Flags}
 @(private) Break_State_Cut :: struct #packed {parent:i32,normal:Vec3,offset:f32}
-@(private) Break_State_Bond :: struct #packed {a,b:u32,area,strain,strength:f32}
-#assert(size_of(Break_State_Header)==20 && size_of(Break_State_Piece)==16)
-#assert(size_of(Break_State_Cut)==20 && size_of(Break_State_Bond)==20)
+@(private) Break_State_Bond :: struct #packed {a,b:u32,area,strain,strength,load:f32}
+#assert(size_of(Break_State_Header)==24 && size_of(Break_State_Piece)==16)
+#assert(size_of(Break_State_Cut)==20 && size_of(Break_State_Bond)==24)
 
 @(private)
 state_bytes :: proc(header:Break_State_Header) -> int {
@@ -52,7 +55,8 @@ state_records :: proc(data:[]u8,h:Break_State_Header) -> (
 
 @(private)
 state_header :: proc(w:^World,d:^Breakable) -> (header:Break_State_Header) {
-    header={BREAK_STATE_FORMAT,u32(d.piece_count),u32(d.bond_count),0,d.revision}
+    header={BREAK_STATE_FORMAT,u32(d.piece_count),u32(d.bond_count),0,d.revision,u32(.Loaded in d.flags)}
+    if d.load_tick!=0 {header.load=max(d.load_tick,u32(w.tick))-u32(w.tick)+2}
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
         if w.piece_origins[slot].parent>=0 {break}
         header.original+=1
@@ -176,7 +180,7 @@ breakable_state_write :: proc(w:^World,h:Breakable_Handle,out:[]u8,debris:=false
         c:=&w.bonds[slot]
         a:=u32(ordinals[c.a])
         if .Broken in c.flags {a|=BOND_BROKEN}
-        bonds[at]={a,u32(ordinals[c.b]),c.area,c.strain,c.strength}
+        bonds[at]={a,u32(ordinals[c.b]),c.area,c.strain,c.strength,c.load}
         at+=1
     }
     return size
@@ -214,8 +218,8 @@ breakable_state_apply :: proc(
     records,cuts,bonds:=state_records(state,header)
     for bond in bonds {
         if bond.a&~BOND_BROKEN>=header.pieces || bond.b>=header.pieces ||
-           !finite(bond.area,bond.strain,bond.strength) ||
-           bond.area<0 || bond.strain<0 || bond.strength<0 {return false}
+           !finite(bond.area,bond.strain,bond.strength,bond.load) ||
+           !(bond.area>0) || bond.strain<0 || bond.strength<0 || bond.load<0 {return false}
     }
     slots,roots:=s.source,s.group
     live,attached:=0,0
@@ -349,10 +353,13 @@ breakable_state_apply :: proc(
         if bond.a&BOND_BROKEN!=0 {flags+={.Broken}}
         center:=0.5*(w.pieces[roots[a]].center+w.pieces[roots[b]].center)
         bond_append(w,d,{a=slots[a],b=slots[b],flags=flags,area=bond.area,strain=bond.strain,
-                         center=center,strength=bond.strength})
+                         center=center,strength=bond.strength,load=bond.load})
     }
     d.revision=header.revision
     d.version+=1
+    d.flags-={.Loaded}
+    if header.load>0 {d.flags+={.Loaded}}
+    d.load_tick=header.load>1?max(u32(w.tick)+header.load-2,1):0
     return break_place(w,d)
 }
 
@@ -376,9 +383,7 @@ breakable_poses :: proc(w:^World,h:Breakable_Handle,out:[]Breakable_Pose) -> int
         if body=={} || s.marks[body_slot(body)]==mark {continue}
         s.marks[body_slot(body)]=mark
         if count<len(out) {
-            remaining:=max(u32)
-            if piece.expire!=max(u64) {remaining=u32(min(u64(max(u32)-1),piece.expire>w.tick?piece.expire-w.tick:0))}
-            out[count]=pose(w,body,piece.group,remaining)
+            out[count]=pose(w,body,piece.group,ticks_left(w,piece.expire))
         }
         count+=1
     }

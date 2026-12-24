@@ -3,6 +3,8 @@ package mirai_physics
 import "base:runtime"
 import "core:testing"
 import cmath "core:math"
+import "core:slice"
+import "mirai:std/base"
 
 @(private="file")
 sea_spectrum :: proc(choppiness:f32=0.8,amplitude:f32=1) -> Fluid_Spectrum {
@@ -891,4 +893,32 @@ a_sea_with_ripples_refused_for_memory_leaves_the_world_as_it_was :: proc(t:^test
         testing.expectf(t,bool(w.rippled) && w.spectra!=nil && w.spectra[0].key==key,"%v: the sea has its ripples and its grid",way)
         if way==.Copy {testing.expect(t,world_hash(&w)==world_hash(&src),"the copy is the world it took")}
     }
+}
+
+// The bits of a sea are pinned: they are the same on Windows, Linux and macOS, so a rollback between them agrees.
+// A change of the formulas of the sea changes these numbers; a system that gives others does not.
+@(test)
+a_sea_has_the_same_bits_on_every_system :: proc(t:^testing.T) {
+    s:=sea_spectrum()
+    s.depth,s.tension,s.swell=30,0.0027,0.4
+    s.distant={wind={-9,5},fetch=1e6,share=0.5,swell=0.8}
+    s.sigma=spectrum_measure(&s)
+    g,ok:=grid_of(t,&s,37.25)
+    if !ok {return}
+    defer spectrum_grid_free(&g,context.allocator)
+    modes,fields:=base.hash64(slice.to_bytes(g.modes)),base.hash64(slice.to_bytes(g.fields))
+    kept:[dynamic]Spectrum_Mode
+    defer delete(kept)
+    if !testing.expect(t,spectrum_modes_kept(&s,&kept)) {return}
+    now:=make([]Spectrum_Now,len(kept))
+    defer delete(now)
+    places:[8][4]f32
+    for &p,i in places {
+        height,normal:=spectrum_surface_at(kept[:],now,&s,12.5+f64(i),f64(i)*97.3-300,f64(i)*-41.7)
+        p={height,normal.x,normal.y,normal.z}
+    }
+    surface:=base.hash64(slice.to_bytes(places[:]))
+    testing.expect_value(t,modes,2993727096104983761)
+    testing.expect_value(t,fields,11304039608080593170)
+    testing.expect_value(t,surface,4582491229669776683)
 }

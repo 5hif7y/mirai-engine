@@ -22,6 +22,7 @@ third_party/sqlite/macos/
 third_party/sqlite/linux/
 third_party/sqlite/windows/
 **/.mirai/
+**/.kai/
 
 # Generated from the Slang sources by mirai build, check and test.
 shaders/build/

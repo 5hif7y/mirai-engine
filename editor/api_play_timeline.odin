@@ -32,7 +32,7 @@ Api_Play_Segment :: struct {
     mouse_buttons:core.Mouse_Buttons `mirai:"optional,label=Buttons held in every tick; held across calls and segments as keys are"`,
     tap_keys:core.Keys `mirai:"optional,label=Keys pressed and released inside the first tick: a press shorter than a tick that is never down"`,
     tap_buttons:core.Mouse_Buttons `mirai:"optional,label=Buttons pressed and released inside the first tick"`,
-    mouse_position:[2]f32 `mirai:"optional,label=Where the pointer is from the first tick on in points of the window from its top left (the image of capture over the density): the UI of the game takes it and its clicks; it stays there after it"`,
+    mouse_position:[2]f32 `mirai:"optional,label=Where the pointer is from the first tick on in points of the window from its top left (the image of capture with ui over the density; one of the game alone begins at the corner of its view, contexts[].rect of play.ui): the UI of the game takes it and its clicks; it stays there after it"`,
     mouse_delta:[2]f32 `mirai:"optional,label=Relative motion of the mouse in points spread evenly over the ticks: a look that turns along them"`,
     wheel:[2]f32 `mirai:"optional,label=Added to the first tick"`,
     text:[ui.INPUT_TEXT_CAPACITY]u8 `mirai:"optional,text,label=Printable ASCII typed in the first tick: the field of the UI of the game with the focus takes it"`,

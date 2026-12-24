@@ -70,8 +70,8 @@ finite_block :: #force_inline proc "contextless" (values:[]$T) -> bool {
     return q_normalize(quaternion(w=q.w+0.5*r.w,x=q.x+0.5*r.x,y=q.y+0.5*r.y,z=q.z+0.5*r.z))
 }
 @(private) q_axis_angle :: proc "contextless" (axis:Vec3,angle:f32) -> Quat {
-    s:=cmath.sin(0.5*angle)
-    return quaternion(w=cmath.cos(0.5*angle),x=axis.x*s,y=axis.y*s,z=axis.z*s)
+    s,c:=math.sincos_det(0.5*angle)
+    return quaternion(w=c,x=axis.x*s,y=axis.y*s,z=axis.z*s)
 }
 // Rotation vector (axis times angle) of the shortest rotation q.
 @(private) q_rotation_vector :: proc "contextless" (q:Quat) -> Vec3 {

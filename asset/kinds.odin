@@ -264,13 +264,9 @@ registry_import_peek :: proc(r:^Registry,path:string,types:^Types) -> (header:He
     return import_peek(registry_file_path(r,path,context.temp_allocator),types)
 }
 
-// Copies a text into a field, cut at a character boundary if it is longer.
-text_set :: proc(field:[]u8,text:string) {
-    for &b in field {b=0}
-    count:=min(len(text),len(field))
-    for count>0 && count<len(text) && text[count]&0xc0==0x80 {count-=1}
-    copy(field,text[:count])
-}
+// Copies a text into a field, cut at a character boundary to leave room for
+// its final NUL: a field of one byte or more is then text_valid.
+text_set :: base.text_set
 
 // Whether every value is a number: neither NaN nor infinite.
 finite :: proc "contextless" (values:..f32) -> bool {

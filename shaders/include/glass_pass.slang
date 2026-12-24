@@ -109,12 +109,12 @@ int2 glass_probes_texel(int2 q, uint which) { return int2(2 * q.x + int(which), 
 // but on a coat or a back that lets light through diffusely, lobes the points
 // do not read.
 bool glass_probes_shared(Shading s) { return indirect_cached() && !(s.coat > 0.0) && !shading_transmits(s); }
-// What glass_indirect gives a pixel from the light of the probes of points
+// What indirect_lobes gives a pixel, from the light of the probes of points
 // around it (glass_probes_read).
-float3 glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular, bool exterior) {
+Indirect glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular, bool exterior) {
     Indirect light = indirect_make(diffuse * frame.indirect, probe_specular(specular, dominant_direction(s), s.roughness, exterior) * frame.indirect, g.occlusion);
     light.coat_radiance = float3(0.0);
-    return indirect_compose(s, light);
+    return light;
 }
 
 #ifndef GLASS_POINTS
@@ -173,8 +173,9 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
                 float along = k * path < 1e-3 ? 0.5 * path : -log(0.5 + 0.5 * exp(-k * path)) / max(k, 1e-12);
                 sky = media_seen_from(view_media, params.media, uv, from, (start + along) / stretch, false).a;
             }
-            sent += through * sky * solid_scatter(m, instance, origin + start * eye, eye, path, top);
-            through *= material_absorption(m, path);
+            Solid_Way way = solid_way(m, instance, origin + start * eye, eye, path, top);
+            sent += through * sky * way.sent;
+            through *= way.through;
         }
         if (!cut) break;
         start = gap.span.y;
@@ -274,6 +275,7 @@ struct Sheet_Seen {
     float3 radiance;
     float travelled;
     float3 absorbed;
+    float3 scattered; // what the medium sends on that way (solid_way)
     float3 direction; // the way through the medium
 };
 
@@ -345,7 +347,10 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, float3 s
             }
         }
     }
-    seen.absorbed = material_absorption(m, seen.travelled);
+    // Through a top that faces up the view entered at the height of the top.
+    Solid_Way way = solid_way(m, instance, g.position, seen.direction, seen.travelled, g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
+    seen.absorbed = way.through;
+    seen.scattered = way.sent;
     // Clear water close to the surface preserves detail. Only light scattered
     // along this path widens the lobe beyond the roughness of the interface.
     seen.radiance = sheet_filtered(m, g.roughness, at, behind, sharp, seen.travelled, seen.absorbed);

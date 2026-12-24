@@ -9,21 +9,25 @@ Fluid_Handle :: distinct base.Handle
 Fluid_Shape :: enum u32 {
     Plane, // everything under the height of its position: an ocean
     Prism, // the column over the loop of its points seen from above, from its depth under the height of its position up to that height: a lake, a pool, the air of a room
+    Round, // a sphere, a capsule or a cylinder turned any way, from its depth under its highest point up: a hull, a dome, a round pool
     Path,  // water along the curve of its points, with their width, depth and speed (fluid_path.odin)
 }
 
-// A volume of fluid, or of air with density zero: a dry prism takes the fluid of lower priority out of where
-// it is, as a base under the sea or the air of a room that floods. Fluids do not overlap each other and dry
-// prisms do not overlap each other; where two would, the one of higher priority decides.
+// A volume of fluid, or of air with density zero: a dry prism or round takes the fluid of lower priority out of
+// where it is, as a base under the sea or the air of a room that floods. Fluids do not overlap each other and dry
+// ones do not overlap each other; where two would, the one of higher priority decides.
 Fluid_Desc :: struct {
     shape:Fluid_Shape,
-    position:Vec3,     // a point of the surface of a plane or a prism
-    depth:f32,         // m from the surface of a prism to its floor
-    density:f32,       // kg/m3: 1000 fresh water, 1025 the sea; zero is dry, only for a prism without waves
+    position:Vec3,     // a point of the surface of a plane or a prism; the center of a round
+    depth:f32,         // m from the surface of a prism to its floor; of a round, from its highest point: its whole height, or less where water came back into its air
+    axis:Vec3,         // of a round, of length 1
+    radius,half:f32,   // of a round: across its axis, and along it from its center to an end, without the round ends of caps
+    caps:b32,          // of a round: its ends are half spheres; with half 0, a sphere
+    density:f32,       // kg/m3: 1000 fresh water, 1025 the sea; zero is dry, only for a prism or a round without waves
     current:Vec3,      // m/s in the world; of a path, across (x) and up (y), z zero
     priority:i32,
     user_data:u64,
-    waves:Fluid_Waves, // of a plane or a prism, in the world; a path holds still
+    waves:Fluid_Waves, // of a plane or a prism, in the world; a round and a path hold still
 }
 
 // Slot of a fluid; the points of a path or a prism are in World.fluid_paths. Plain data, copied by snapshots.
@@ -32,6 +36,9 @@ Fluid :: struct {
     user_data:u64,
     position:Vec3,
     current:Vec3,
+    axis:Vec3,
+    radius,half:f32,
+    caps:b32,
     depth:f32,
     density:f32,
     priority:i32,
@@ -84,6 +91,10 @@ fluid_desc_valid :: proc "contextless" (d:Fluid_Desc,points:[]Path_Point) -> boo
     case .Plane: return d.density>0
     // A spectral sea fills a plane alone; a dry box holds no waves nor ripples, a river only still water across.
     case .Prism: return d.waves.model!=.Fourier && (d.density>0 || (d.waves.count==0 && d.waves.ripple_cell==0)) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
+    case .Round:
+        long:=dot(d.axis,d.axis)
+        return d.waves=={} && finite(d.axis) && abs(long-1)<1e-3 && d.radius>0 && d.radius<=max(f32) && d.half<=max(f32) &&
+            (d.half>0 || bool(d.caps) && d.half==0) && d.depth>0 && d.depth<=max(f32)
     case .Path:  return d.waves.model!=.Fourier && d.waves.count==0 && d.density>0 && d.current.z==0 && path_valid(points)
     }
     return false
@@ -116,7 +127,7 @@ fluid_valid :: proc(w:^World,h:Fluid_Handle) -> bool {
     return f!=nil
 }
 
-// Null when the description is not usable (a dry plane, a prism without depth or area or with more than
+// Null when the description is not usable (a dry plane, a round without size or with waves, a prism without depth or area or with more than
 // FLUID_PATH_POINTS points, a dry prism with waves or ripples, a dry path, one with waves or a current along it, with
 // fewer than two points or more than FLUID_PATH_POINTS, a point without width or depth or over the one
 // before it, values that are not finite, waves of no length or of no direction) or World_Desc.fluid_capacity
@@ -179,7 +190,7 @@ fluid_set :: proc(w:^World,h:Fluid_Handle,desc:Fluid_Desc,points:[]Path_Point={}
 fluid_desc :: proc(w:^World,h:Fluid_Handle) -> (desc:Fluid_Desc,ok:bool) {
     f,_:=fluid_read(w,h)
     if f==nil {return}
-    return {shape=f.shape,position=f.position,depth=f.depth,density=f.density,current=f.current,priority=f.priority,user_data=f.user_data,waves=f.waves},true
+    return {shape=f.shape,position=f.position,depth=f.depth,axis=f.axis,radius=f.radius,half=f.half,caps=f.caps,density=f.density,current=f.current,priority=f.priority,user_data=f.user_data,waves=f.waves},true
 }
 
 // The box a fluid fills; a plane reaches without end sideways and down.
@@ -250,6 +261,18 @@ fluid_reaches :: proc "contextless" (w:^World,from,into:i32) -> bool {
                 for y in heights {if held(w,into,{p.x,y,p.z}) {return true}}
             }
         }
+    case .Round:
+        // Along the columns of a grid over it, its middle on one of them.
+        b:=f.bounds
+        nx,nz:=2*pieces(0.5*(b.max.x-b.min.x)),2*pieces(0.5*(b.max.z-b.min.z))
+        for i in 0..=nx {
+            for k in 0..=nz {
+                x,z:=b.min.x+(b.max.x-b.min.x)*f32(i)/f32(nx),b.min.z+(b.max.z-b.min.z)*f32(k)/f32(nz)
+                spot:=fluid_spot(w,from,{x,0,z})
+                if !spot.inside {continue}
+                for t in ([3]f32{1-FLUID_MEET_INSET,0.5,FLUID_MEET_INSET}) {if held(w,into,{x,spot.bottom+(spot.top-spot.bottom)*t,z}) {return true}}
+            }
+        }
     case .Path:
         points:=fluid_points(w,from)
         for j in 0..<len(points)-1 {
@@ -273,7 +296,7 @@ fluid_reaches :: proc "contextless" (w:^World,from,into:i32) -> bool {
 fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation:u32) {
     f:=&w.fluids[index]
     prior:=f.waves
-    f^={user_data=d.user_data,position=d.position,current=d.current,density=d.density,priority=d.priority,shape=d.shape,waves=waves_of(d.waves),generation=generation,next_free=-1}
+    f^={user_data=d.user_data,position=d.position,current=d.current,density=d.density,priority=d.priority,shape=d.shape,axis=d.axis,radius=d.radius,half=d.half,caps=d.caps,waves=waves_of(d.waves),generation=generation,next_free=-1}
     // The spread of the modes: measured (milliseconds) when they change, kept while they do not, as while A
     // and lambda alone change (a storm rising).
     if s:=&f.waves.spectrum;f.waves.model==.Fourier {
@@ -297,6 +320,10 @@ fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation
             f.bounds.min.xz=linalg_min2(f.bounds.min.xz,p.position.xz)
             f.bounds.max.xz=linalg_max2(f.bounds.max.xz,p.position.xz)
         }
+    case .Round:
+        f.bounds=math.revolution_bounds(fluid_round(f))
+        f.depth=min(d.depth,f.bounds.max.y-f.bounds.min.y)
+        f.bounds.min.y=f.bounds.max.y-f.depth
     case .Path:
         f.path_count=u32(copy(stored[:],points))
         for k in 1..<f.path_count {stored[k].position.y=min(stored[k].position.y,stored[k-1].position.y)}
@@ -313,6 +340,12 @@ fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation
 @(private)
 prism_column :: #force_inline proc "contextless" (w:^World,index:i32,p:Vec3) -> bool {
     return math.loop_depth(fluid_points(w,index),p.x,p.z)>=0
+}
+
+// The solid of a round fluid.
+@(private)
+fluid_round :: #force_inline proc "contextless" (f:^Fluid) -> math.Revolution {
+    return {center=f.position,axis=f.axis,radius=f.radius,half=f.half,caps=f.caps}
 }
 
 // What a fluid is over (x, z) of a point at the time of the world: whether its column holds the point, its
@@ -339,6 +372,12 @@ fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1) -> (spo
         return
     case .Prism:
         spot.inside,spot.bottom=prism_column(w,index,p),f.position.y-f.depth
+    case .Round:
+        // The stretch of the column inside it, over the floor of its air.
+        from,to:=math.revolution_interval(fluid_round(f),{p.x,f.position.y,p.z},UP)
+        spot={top=f.position.y+to,bottom=max(f.position.y+from,f.bounds.min.y),normal=UP,current=f.current}
+        spot.inside=from<=to && spot.top>=spot.bottom
+        return
     case .Plane:
         spot.inside,spot.bottom=true,-FLUID_FAR
     }
@@ -476,9 +515,10 @@ fluid_column :: proc "contextless" (w:^World,fluid:i32,spot:Fluid_Spot,p:Vec3,ou
     holes:[FLUID_COLUMN_DRY]Fluid_Interval
     hole_count:=0
     for &d,i in w.fluids[:w.fluid_high] {
-        if d.generation&1==0 || d.density>0 || d.priority<=f.priority || !prism_column(w,i32(i),p) {continue}
-        hole:=Fluid_Interval{d.position.y-d.depth,d.position.y}
-
+        if d.generation&1==0 || d.density>0 || d.priority<=f.priority {continue}
+        air:=fluid_spot(w,i32(i),p)
+        if !air.inside {continue}
+        hole:=Fluid_Interval{air.bottom,air.top}
         if hole.top<=bottom || hole.bottom>=top || hole_count==FLUID_COLUMN_DRY {continue}
         at:=hole_count
         for at>0 && holes[at-1].bottom>hole.bottom {

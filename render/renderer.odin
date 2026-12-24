@@ -799,6 +799,8 @@ Renderer :: struct {
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
 	solid_top_count: int,
 	media:           [MEDIA_BODIES]Media_Body, // frame_media of the next frame
+	media_zones:     [MEDIA_ZONES]Media_Zone,
+	media_zone_count: int,
 	media_count:     int,
 	media_pattern:   Media_Pattern,
 	media_band:      Media_Band,

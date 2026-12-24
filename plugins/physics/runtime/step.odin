@@ -641,7 +641,7 @@ sync_order :: proc(s:^Sync,e:core.Entity) -> (order:u64,body:bool) {
     return
 }
 
-// The sensor the Volume of an entity without a Collider, Rigid_Body or Character makes: a box, a sphere or
+// The sensor the Volume of an entity without a Collider, Rigid_Body or Character makes: its round shape, a box or
 // the convex pieces of an outline (zone_pieces) that block nothing and report the bodies that go in and out
 // of it (Physics_Events.overlap_begin and overlap_end), by the overlaps of the solver as every other shape.
 // External without one: a plane or the whole world has no end the simulation can hold.
@@ -655,6 +655,8 @@ zone_collider :: proc(s:^Sync,e:core.Entity) -> (collider:Collider) {
     case .Box:     collider=collider_box(v.extents)
     case .Sphere:  collider=collider_sphere(v.extents.x)
     case .Outline: collider=collider_box(v.extents);collider.kind=.Hull
+    case .Capsule: collider=v.extents.y>0?collider_capsule(v.extents.x,v.extents.y):collider_sphere(v.extents.x)
+    case .Cylinder: collider=collider_cylinder(v.extents.x,v.extents.y)
     case:          return
     }
     collider.preset,collider.density=PRESET_TRIGGER,0
@@ -1843,7 +1845,7 @@ body_own :: proc(s:^Sync,e:core.Entity,l:^Link) -> ^Link {
 // A force or impulse over a volume that the simulation refused.
 @(private)
 area_problem :: proc(s:^Sync,request:Body_Request) {
-    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, or its blend, its strength or its direction is not finite; send apply_area a volume of volume.box, volume.sphere, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size and finite values",request.kind)
+    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, or its blend, its strength or its direction is not finite; send apply_area a volume of volume.box, volume.sphere, volume.capsule, volume.cylinder, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size and finite values",request.kind)
 }
 
 // Brings back into the rows what the step left: the pose, the Motion and the state of the bodies it moved or

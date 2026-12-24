@@ -8,15 +8,19 @@ import input "mirai:engine/input"
 import mm "mirai:std/math"
 
 // Targets a body can use (a door, a lever, a shop, or a spatial-provider
-// instance such as interactable foliage): priority first, then a direct Look
-// hit, then distance, entity and instance key. The player uses it
-// with the action the Interactor names, read from its seat on every end: a
+// instance such as interactable foliage): priority first, then the collider the
+// aim hits (by ray, then by sweep), then distance, entity and instance key. The
+// player uses it with the action the Interactor names, read from its seat on every end: a
 // press starts a hold of hold_seconds, letting go or losing the focus cancels
 // it, and its end completes it; one more press starts it again. Every change
 // is an Interaction_Event; the state is written when it changes, never while
 // a hold runs. What the target does and what a HUD shows is the game's.
 
-Interaction_Mode :: enum u8 {Proximity,Look}
+Interaction_Mode :: enum u8 {
+    Proximity, // its point in reach
+    Look,      // its collider under the aim, or its point inside look_angle
+    Direct,    // only its collider under the aim
+}
 Interaction_Origin :: enum u8 {
     Aim,    // body reach, camera cone and sight
     Body,   // all three from the body
@@ -42,6 +46,7 @@ INTERACTABLE_DEFAULT :: Interactable{reach=2,look_angle=30,sight=true,enabled=tr
 Interactor :: struct {
     action:input.Action, // none: it only focuses
     origin:Interaction_Origin,
+    sweep_radius:f32 `mirai:"unit=m,min=0"`, // how far off a Look or Direct collider the aim may pass; 0: an exact ray
 }
 
 INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
@@ -136,7 +141,7 @@ interaction_step :: proc(
     max_reach:f32
     if query.probe!=nil {
         for &item in interactables.values[:core.count(interactables)] {
-            if item.enabled && item.mode==.Look && item.reach>max_reach && item.reach<=max(f32) {
+            if item.enabled && item.mode!=.Proximity && item.reach>max_reach && item.reach<=max(f32) {
                 max_reach=item.reach
             }
         }
@@ -144,7 +149,7 @@ interaction_step :: proc(
     for row in 0..<core.count(actors) {
         actor:=core.entity_at(actors,row)
         interactor:=core.at(actors,row)
-        target,instance,item:=interaction_target(interactables,view,query,actor,interactor.origin,max_reach,first,rest)
+        target,instance,item:=interaction_target(interactables,view,query,actor,interactor,max_reach,first,rest)
         was,exists:=core.get(states,actor)
         if !exists && target==core.NONE && instance==0 {continue}
         use:input.Action_State
@@ -188,11 +193,16 @@ interaction_occupied :: proc(
     return false
 }
 
+// How a candidate was found. They are considered as Ray, Sweep and then Point:
+// at one priority a collider hit keeps the focus from what comes after it.
+@(private)
+Interaction_Found :: enum u8 {Point,Sweep,Ray}
+
 @(private)
 Interaction_Best :: struct {
     reach,eye,forward,body:[3]f32,
     front:[3]f32, // horizontal look when the camera is behind the body
-    direct:bool,
+    found:Interaction_Found,
     actor:core.Entity,
     parents:^core.Table(core.Parent,.Read),
     query:core.World_Query,
@@ -203,8 +213,9 @@ Interaction_Best :: struct {
 }
 
 @(private)
-interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candidate,direct:=false) {
+interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candidate,found:=Interaction_Found.Point) {
     item:=candidate.item
+    if item.mode==.Direct && found==.Point {return}
     if !item.enabled || !(item.reach>0) {return}
     if candidate.instance==0 && (candidate.entity==core.NONE || candidate.entity==best.actor) {return}
     offset:=candidate.position-best.reach
@@ -213,36 +224,47 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
     if best.target!=core.NONE || best.instance!=0 {
         if item.priority<best.item.priority {return}
         if item.priority==best.item.priority {
-            if best.direct || distance>best.distance {return}
+            if best.found!=.Point || distance>best.distance {return}
             if distance==best.distance && (candidate.entity>best.target || candidate.entity==best.target && candidate.instance>=best.instance) {return}
         }
     }
     ray:=candidate.position-best.eye
     along:=linalg.length(ray)
-    if item.mode==.Look {
+    if item.mode!=.Proximity {
         if best.front!={} && linalg.dot(candidate.position-best.body,best.front)<=0 {return}
-        if !direct && along>0 && !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
+        if found==.Point && along>0 && !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
     }
-    if !direct && item.sight && best.query.probe!=nil && along>0 {
+    if found!=.Ray && item.sight && best.query.probe!=nil && along>0 {
         if hit,blocked:=best.query.probe(best.query.user,best.eye,ray/along,along,0,best.actor,~u32(0));blocked &&
             !core.is_under(best.parents,hit.collider,candidate.entity) {return}
     }
     best.target,best.instance,best.item,best.distance=candidate.entity,candidate.instance,item,distance
-    best.direct=direct
+    best.found=found
+}
+
+// The Look or Direct target whose collider the aim meets first.
+@(private)
+interaction_probe :: proc(best:^Interaction_Best,interactables:^core.Table(Interactable,.Read),length,radius:f32) {
+    hit,ok:=best.query.probe(best.query.user,best.eye,best.forward,length,radius,best.actor,~u32(0))
+    if !ok || !(hit.distance>=0 && hit.distance<=length) {return}
+    e:=core.ancestor_with(best.parents,interactables,hit.collider)
+    item,found:=core.get(interactables,e)
+    if !found || item.mode==.Proximity {return}
+    interaction_consider(best,{entity=e,position=hit.point,item=item},.Sweep if radius>0 else .Ray)
 }
 
 @(private)
 interaction_target :: proc(
     interactables:^core.Table(Interactable,.Read),view:Interaction_View,query:core.World_Query,actor:core.Entity,
-    origin:Interaction_Origin,max_reach:f32,first:Interaction_Provider,rest:[]core.Storage_Info,
+    interactor:Interactor,max_reach:f32,first:Interaction_Provider,rest:[]core.Storage_Info,
 ) -> (target:core.Entity,instance:u64,item:Interactable) {
     body,placed:=core.get(view.aims.worlds,actor)
     if !placed {return}
     eye,forward:=body.position,mm.quat_forward(body.rotation)
-    if origin!=.Body {
+    if interactor.origin!=.Body {
         if camera,direction,_,aimed:=input.aim(view.aims,actor);aimed {eye,forward=camera,direction}
     }
-    reach:=eye if origin==.Camera else body.position
+    reach:=eye if interactor.origin==.Camera else body.position
     best:=Interaction_Best{
         reach=reach,eye=eye,forward=forward,body=body.position,
         actor=actor,parents=view.parents,query=query,
@@ -254,12 +276,9 @@ interaction_target :: proc(
     }
     if max_reach>0 && query.probe!=nil {
         length:=max_reach+linalg.length(eye-reach)
-        if hit,ok:=query.probe(query.user,eye,forward,length,0,actor,~u32(0));ok &&
-           hit.distance>=0 && hit.distance<=length {
-            e:=core.ancestor_with(view.parents,interactables,hit.collider)
-            if value,found:=core.get(interactables,e);found && value.mode==.Look {
-                interaction_consider(&best,{entity=e,position=hit.point,item=value},direct=true)
-            }
+        interaction_probe(&best,interactables,length,0)
+        if interactor.sweep_radius>0 && interactor.sweep_radius<=max(f32) {
+            interaction_probe(&best,interactables,length,interactor.sweep_radius)
         }
     }
     surface:=best.target

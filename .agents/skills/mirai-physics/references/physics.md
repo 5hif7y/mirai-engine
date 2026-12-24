@@ -89,8 +89,12 @@ A thin trigger crossed in one step gives begin and end with `crossed`.
 Volumes of water with a closed formula, part of the snapshot and drawn by
 [`water`](../../mirai-world/references/water.md).
 
-- A sea (`Plane`), a box or outline with depth (`Prism`), or a river (`Path`). The highest priority
-  wins. One of zero density is a dry hole in those below: that is how modules keep their air.
+- A sea (`Plane`), a box or outline with depth (`Prism`), a sphere, capsule or cylinder turned any
+  way (`Round`) or a river (`Path`). The highest priority wins. One of zero density is a dry hole in
+  those below: that is how modules keep their air.
+- A `Round` answers points and swimmers by its exact shape (`std/math` `Revolution`, which
+  `engine/volume` shares). A body across its wall is cut by the planes that touch it nearest to the
+  body, so the error grows with the size of the body over that of the volume. It takes no waves.
 - One query answers for bodies, characters and the game (`fluid_sample`). Waves and their sources:
   [waves](../../mirai-world/references/waves.md).
 - **Spectral sea** (`Fourier`): only for a `Plane`. One generator (`spectrum_mode`) serves the CPU

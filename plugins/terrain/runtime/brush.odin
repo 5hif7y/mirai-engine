@@ -51,6 +51,7 @@ Brush :: struct {
     color:[3]f32,       // Tint: the color the layers are tinted toward, sRGB from 0 to 1; white shows them as they are
     alpha:^Brush_Alpha, // nil: the whole disc
     turn:f32,           // radians the alpha turns around y
+    open:Side_Set,      // of a Volume: the sides another goes on from, whose outermost samples it writes too; an edit of a terrain finds them (edit_spread)
 }
 
 // How far from 1 the squared length of Brush.rotation may be.
@@ -182,7 +183,7 @@ source_edit :: proc(s:^Source,brush:Brush) -> (change:Change) {
         if !volume && axis==1 {continue}
         lo,hi:=math.ceil((span_low[axis]-origin[axis])/s.cell),math.floor((span_high[axis]-origin[axis])/s.cell)
         first,last:=f32(0),f32(s.samples[axis]-1)
-        if volume {first,last=1,last-1}
+        if volume {first,last=volume_writes(s,axis,brush.open)}
         if hi<first || lo>last {return}
         low[axis]=int(clamp(lo,first,last))
         high[axis]=int(clamp(hi,first,last))
@@ -474,6 +475,16 @@ brush_shape_bounds :: proc(brush:Brush) -> (low,high:[3]f32) {
     return
 }
 
+// The samples of a Volume an edit writes along an axis: all but the outermost,
+// which close it, but on a side another goes on from.
+@(private)
+volume_writes :: proc "contextless" (s:^Source,axis:int,open:Side_Set) -> (first,last:f32) {
+    last=f32(s.samples[axis]-1)
+    if axis_side(axis,false) not_in open {first=1}
+    if axis_side(axis,true) not_in open {last-=1}
+    return
+}
+
 @(private)
 smooth_min :: proc "contextless" (a,b,k:f32) -> f32 {
     if !(k>0) {return min(a,b)}
@@ -491,7 +502,7 @@ source_volume_shape :: proc(s:^Source,brush:Brush) -> (change:Change) {
     low,high:[3]int
     for axis in 0..<3 {
         lo,hi:=math.ceil((shape_low[axis]-band-origin[axis])/s.cell),math.floor((shape_high[axis]+band-origin[axis])/s.cell)
-        first,last:=f32(1),f32(s.samples[axis]-2)
+        first,last:=volume_writes(s,axis,brush.open)
         if hi<first || lo>last {return}
         low[axis],high[axis]=int(clamp(lo,first,last)),int(clamp(hi,first,last))
     }

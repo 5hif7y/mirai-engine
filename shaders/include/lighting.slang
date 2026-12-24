@@ -326,6 +326,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         diffuse = irradiance * media_phase(dot(-s.view, direction), g);
         return;
     }
+#ifndef MIRAI_MEDIUM_LIGHTING
     Highlight base = highlight_at(direction), coat = highlight_at(direction);
     if ((s.layers & MATERIAL_LAYER_STYLIZED) == 0u && (s.glossy || s.layers != 0u)) {
         if (light_is_rect(light) || light_is_capsule(light)) {
@@ -359,6 +360,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
 #endif
     diffuse = irradiance * d;
     specular = irradiance * sp;
+#endif
 #endif
 }
 void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular) {
@@ -1447,7 +1449,7 @@ void extension_lobes(Shading s, Extension_Light light, out float3 diffuse, out f
         specular *= light.share;
         return;
     }
-#ifdef MIRAI_LAMBERT_LIGHTING
+#if defined(MIRAI_LAMBERT_LIGHTING) || defined(MIRAI_MEDIUM_LIGHTING)
     diffuse = s.diffuse;
     specular = float3(0.0);
 #else
@@ -1606,6 +1608,13 @@ static const bool SHADOW_RAYS = true;
 static const bool EXTENSION_RAYS = true;
 #endif
 
+// A stage whose points never ask for LIGHTS_SUN holds none of its code.
+#ifdef MIRAI_NO_SUN_LIGHT
+static const bool SUN_LIGHT = false;
+#else
+static const bool SUN_LIGHT = true;
+#endif
+
 // Forward fragments take shadowed lights from the cell. Glass points and
 // probe hits keep the cut of the tree and trace its rays on each lit side.
 #ifndef MIRAI_FORWARD_GRID
@@ -1660,12 +1669,12 @@ float3 direct_lighting<let CHANGES : bool>(Shading s, float bias, uint budget, u
     float3 sun = float3(0.0);
     float3 local = float3(0.0);
     // Item 0 is the sun; the local lights follow, then those of extensions.
-    for (uint item = (which & LIGHTS_SUN) != 0u ? 0u : 1u; item < items; item++) {
+    for (uint item = SUN_LIGHT && (which & LIGHTS_SUN) != 0u ? 0u : 1u; item < items; item++) {
         float3 radiance = float3(0.0);
         float3 direction = float3(0.0, 1.0, 0.0);
         float reach = 0.0;
         float mapped = -1.0;
-        if (item == 0u) {
+        if (SUN_LIGHT && item == 0u) {
             // The probes gather the sun under water without its pattern, which a cached hit would keep.
             if (!direct_sun(s, sun_share, (which & LIGHTS_BOUNCED) == 0u, radiance)) continue;
             direction = frame.sun_direction.xyz;

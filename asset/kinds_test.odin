@@ -675,7 +675,7 @@ kinds_are_found_by_extension :: proc(t:^testing.T) {
     testing.expect(t,known && info.extension==".tex" && info.name=="texture")
     field:[4]u8
     text_set(field[:],"añil")
-    testing.expect_value(t,serial.text_field(field[:]),"añi")
+    testing.expect_value(t,serial.text_field(field[:]),"añ")
     text_set(field[:],"aññ")
     testing.expect_value(t,serial.text_field(field[:]),"añ")
 }
@@ -731,4 +731,38 @@ mode_plane_mips_restore_independently :: proc(t:^testing.T) {
         testing.expect_value(t,texture_decode(&file,&types,&view,1),Error.None)
         testing.expect_value(t,texture_decode(&file,&types,&view,0),Error.Corrupt)
     }
+}
+
+// Whatever text_set writes is a text the checks of the assets take: cut at a
+// character boundary, with its final NUL, over what the field held.
+@(test)
+text_set_always_writes_a_valid_text :: proc(t:^testing.T) {
+    a63:=strings.repeat("a",63,context.temp_allocator)
+    a62,a61:=a63[:62],a63[:61]
+    Case :: struct {text,want,what:string}
+    for c in ([]Case{
+        {"","","empty"},
+        {a63,a63,"63 bytes fit whole"},
+        {strings.repeat("a",64,context.temp_allocator),a63,"64 bytes leave no room for the NUL"},
+        {strings.repeat("a",72,context.temp_allocator),a63,"72 bytes"},
+        {fmt.tprintf("%s\u00f1",a61),fmt.tprintf("%s\u00f1",a61),"a character that ends at byte 63"},
+        {fmt.tprintf("%s\u00f1",a62),a62,"two bytes across the cut"},
+        {fmt.tprintf("%s\u20ac",a61),a61,"three bytes across the cut"},
+        {fmt.tprintf("%s\U0001f600tail",a62),a62,"four bytes across the cut"},
+        {strings.repeat("\x80",72,context.temp_allocator),"","continuation bytes alone"},
+        {strings.repeat("\xff",72,context.temp_allocator),strings.repeat("\xff",63,context.temp_allocator),"bytes of no character"},
+        {"ab\x00cd","ab","a NUL inside"},
+    }) {
+        field:[64]u8
+        for &b in field {b=0xaa}
+        text_set(field[:],c.text)
+        testing.expectf(t,text_valid(field[:]),"%s: valid",c.what)
+        testing.expectf(t,serial.text_field(field[:])==c.want,"%s: %q",c.what,serial.text_field(field[:]))
+        for b in field[len(c.want):] {testing.expectf(t,b==0,"%s: zeros after the text",c.what)}
+    }
+    one:=[1]u8{0xaa}
+    text_set(one[:],"a")
+    testing.expect(t,text_valid(one[:]) && one[0]==0,"a field of one byte holds its NUL")
+    text_set(nil,"a")
+    free_all(context.temp_allocator)
 }

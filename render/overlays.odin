@@ -38,6 +38,7 @@ overlay_pass :: proc(p:^Pass) {
     r,cmd,instance_count:=p.r,p.cmd,p.instance_count
     s,t:=&r.scene,p.t
     if s.overlay_count==0 {return}
+    light_grid_record(r,cmd)
     rhi.cmd_timestamp(cmd,"overlays")
     // The instances the view draws with a layer, an entry each: the clusters of the cut the visibility pass drew.
     entries:=make([dynamic]Cluster_Entry,0,s.overlay_count,context.temp_allocator)
@@ -59,6 +60,7 @@ overlay_pass :: proc(p:^Pass) {
     pass.colors[0]={texture=t.display,load=.Load,store=.Store}
     pass.depth={texture=t.depth,load=.Load,store=.Store}
     cluster_draws_bind(r,cmd)
+    rhi.cmd_bind_texture(cmd,SLOT_LIGHT_LISTS,light_grid_lists(r))
     rhi.cmd_begin_render_pass(cmd,&pass)
     Params :: struct {material,blend,light_budget,pad:u32}
     for entry,e in entries {

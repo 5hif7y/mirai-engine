@@ -41,8 +41,12 @@ $P scene.write '{"entities":[
   first and last point. A body in two waters at once, across the mouth of a river, floats in both.
   Where it runs into a lake or the sea, the one the physics takes there by the `priority` of each
   `Fluid` is drawn.
-- Density 1000 is fresh water, 1025 the sea; 0 is a dry box, the air of a room under the sea: give
-  its `Fluid` a higher `priority` than that of the water it cuts.
+- An upright `Cylinder` volume is a round pool. A `Sphere`, a `Capsule` or a leaning `Cylinder` is
+  full to its highest point: bodies float in it, but no surface is drawn. None takes `Fluid_Waves`.
+- Density 1000 is fresh water, 1025 the sea; 0 is the air of a room under the sea: give its `Fluid`
+  a higher `priority` than that of the water it cuts. Swimmers, the drawn water, its fog and the sun
+  end at the shape of its `Volume`: a `Box`, or for a hull or a dome a `Capsule`, a `Cylinder` or a
+  `Sphere`, turned as the entity is. Its `fill` floods it from its floor up.
 - `Fluid_Waves` makes waves on a sea or a lake, from the `Wind` of the world (a `Wind` with no
   `Volume` blows everywhere) and its own trains; bodies float on them and swimmers ride them.
 - `Water` changes the look: its `material` (a `.mat`), how it absorbs and scatters light (which
@@ -54,14 +58,30 @@ $P scene.write '{"entities":[
   `volume.outline(depth)` and a `volume.Spline` a lake, with `volume.box(half)` a pool, and
   `phys.Fluid{priority=1}` with `volume.box(half)` a dry box.
 
+### Water that changes by zone
+
+A `Water` on an entity with a `Volume` and no `Fluid` makes no water: it says how the water around
+looks there, as a red kelp forest or a dark cave of the same sea. It changes what the water takes
+and scatters of the light (`attenuation_color`, `attenuation_distance`, `scatter_color`), its
+`caustics` and, by `sun_scale`, the sun left in it; the surface keeps the look of its `Fluid`.
+
+```sh
+$P scene.write '{"entities":[{"name":"Jelly caves","position":[260,-90,0],"components":{
+  "Volume":{"shape":"Capsule","extents":[20,40,0]},"Water":{"attenuation_color":[0.5,0.3,0.8],
+  "caustics":0,"sun_scale":0,"zone":{"blend":8,"priority":1}}}}]}'
+```
+
+It is of the place, not of the camera: from outside it is a colored body of water, which changes
+over `zone.blend` metres inside its border. `Add` puts what it takes and scatters over what is
+below. Any shape but an `Outline` (`water.zone`); the 8 nearest the view are drawn.
+
 ## Fog and haze
 
 `Fog_Volume` (plugin `fog`) is a medium that dims what is behind it and shows the shafts of the
-sun and lights through it, in the `Volume` of its entity: a box, a sphere or everything under a
-plane (`blend`, `priority`). Particles and smoke behind it are fogged as the scene is. The haze
-over the whole world, out to the sky, is not a fog: it is the air of the `Sky` (raise its `mie`
-for a hazier day). A `Fog_Volume` without a `Volume`, or with one of shape `Unbounded`, fills
-nothing (`fog.volume`).
+sun and lights through it, in the `Volume` of its entity, of any shape with a border (`blend`,
+`priority`). Particles and smoke behind it are fogged as the scene is. The haze over the whole
+world, out to the sky, is not a fog: it is the air of the `Sky` (raise its `mie` for a hazier day).
+A `Fog_Volume` without a `Volume`, or with one of shape `Unbounded`, fills nothing (`fog.volume`).
 
 ```sh
 $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"components":{
@@ -77,17 +97,20 @@ $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"component
 - `variable` makes wisps and banks that drift and change by themselves; `density` is their mean.
 - `glow` (nits) is light the fog gives off on its own: where it is thick it shows that luminance
   over the light it scatters, as a haze lit from nowhere (a magic mist, the glow of a cave).
+- `sun_scale` and `ambient_scale` scale the sun and the light around (the sky, the probes) that fog
+  and water scatter inside the volume, not what reaches its walls; lamps and `glow` stay. Both at 0
+  keep daylight out of the fog of a cave; with a density of 0 and `Add`, they only dim.
+- Each view draws the 64 volumes it sees of the highest priority and, among equals, the nearest.
 
 ## Pitfalls that fail silently
 
 - A `Plane` with the entity at the wrong height: everything below it is water, even a cellar. A
   lake in the mountains is an `Outline`, not a `Plane`.
-- A `Fluid` without a `Volume`, in a sphere or the whole world, or with density 0 in a `Plane`, is
-  not made (`physics.fluid`); an `Outline` without a `Spline` of 3 to 64 points that close some
-  area holds nothing (`volume.outline`). Two fluids that meet at the same `priority`:
-  `physics.fluid_overlap` (dry boxes that meet are air either way and are no problem).
-- `Fluid_Waves` on a river makes no waves: the problem `physics.fluid_waves`.
-
+- A `Fluid` without a `Volume`, in the whole world, or with density 0 in a `Plane`, is not made
+  (`physics.fluid`); an `Outline` without a `Spline` of 3 to 64 points that close some area holds
+  nothing (`volume.outline`). Two fluids that meet at the same `priority`: `physics.fluid_overlap`
+  (dry boxes that meet are air either way and are no problem).
+- `Fluid_Waves` on a river or a round volume makes no waves: the problem `physics.fluid_waves`.
 - A river whose points have no width or no height, or sit at the same place seen from above, or
   whose `Fluid` has a `current` along it (`z`), is not made (`physics.fluid_path`).
 - A fog that hides the whole view is a `density` too high: lower it before touching exposure

@@ -781,7 +781,7 @@ a_heightfield_page_that_returns_preserves_simulation_versions_and_samples :: pro
     other:Source
     if !testing.expect(t,source_make(&other,.Heightfield,{257,1,257},1,32)) {return}
     defer source_destroy(&other)
-    edges:=[4]Edge_Read{0={s=&entry.source,offset={-256,0},owns=true}}
+    edges:=[SIDES]Edge_Read{0={s=&entry.source,offset={-256,0,0},owns=true}}
     testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,true,.Fixed,w.settings,&w.problems,&w.terrains))
     expected:=edge_height(&other,&edges,0,96)
     testing.expect(t,abs(expected-cover_height(256,96))<0.02)

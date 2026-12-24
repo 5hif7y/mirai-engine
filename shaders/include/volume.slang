@@ -3,13 +3,26 @@
 #ifndef VOLUME_SLANG
 #define VOLUME_SLANG
 #include <shared_constants.slang>
+import base;
+#include "shape_interval.slang"
 
 // volume.Gpu_Volume.
 struct Gpu_Volume {
     float4 to_local[3]; // rows: from the world to the volume, turned and moved, not scaled; of an outline, to the middle of its box
-    float4 shape;       // xyz half its size along each axis, metres (x the radius of a sphere; of an outline, of its box); w its blend
-    uint4 kind;         // x 0 unbounded, 1 box, 2 sphere, 3 plane (everything under its local y), 4 outline, 5 none; y 1 when it adds; of an outline z its first point, w how many
+    float4 shape;       // xyz half its size along each axis, metres (of an outline, of its box; none of a plane); w its blend
+    uint4 kind;         // x SHAPE_*; y 1 when it adds; of an outline z its first point, w how many
 };
+
+// A place, a way and the stretch of a ray in the space of a volume (shape_interval.slang), an outline by its box.
+float3 volume_local(Gpu_Volume v, float3 p) { return transform_point(v.to_local, p); }
+float2 volume_interval(Gpu_Volume v, float3 origin, float3 direction) {
+    return shape_interval(v.kind.x, volume_local(v, origin), transform_vector(v.to_local, direction), v.shape.xyz);
+}
+// The weight of a point `depth` metres inside the border of a volume.
+float volume_fade(Gpu_Volume v, float depth) {
+    if (depth < 0.0) return 0.0;
+    return v.shape.w > 0.0 ? min(depth / v.shape.w, 1.0) : 1.0;
+}
 
 // Where the points of the outlines a shader weighs are: x and z from the middle of the box of each.
 interface IVolume_Outlines {
@@ -44,16 +57,15 @@ float volume_loop_depth<O : IVolume_Outlines>(Gpu_Volume v, float2 p, O outlines
 // combines values by zone takes, as engine/volume weight. An outline is its box first: the loop is looked
 // at only inside it.
 float volume_weight<O : IVolume_Outlines>(Gpu_Volume v, float3 p, O outlines) {
-    if (v.kind.x == 0u) return 1.0;
-    float3 local = float3(dot(v.to_local[0].xyz, p) + v.to_local[0].w, dot(v.to_local[1].xyz, p) + v.to_local[1].w, dot(v.to_local[2].xyz, p) + v.to_local[2].w);
-    bool boxed = v.kind.x == 1u || v.kind.x == 4u;
-    float depth = boxed ? min(v.shape.x - abs(local.x), min(v.shape.y - abs(local.y), v.shape.z - abs(local.z))) : v.kind.x == 2u ? v.shape.x - length(local) : v.kind.x == 3u ? -local.y : -1.0;
-    if (depth < 0.0) return 0.0;
-    if (v.kind.x == 4u) {
-        depth = min(volume_loop_depth(v, local.xz, outlines), v.shape.y - abs(local.y));
-        if (depth < 0.0) return 0.0;
-    }
-    return v.shape.w > 0.0 ? min(depth / v.shape.w, 1.0) : 1.0;
+    if (v.kind.x == SHAPE_UNBOUNDED) return 1.0;
+    float3 local = volume_local(v, p);
+    float depth = shape_depth(v.kind.x, local, v.shape.xyz);
+    if (v.kind.x == SHAPE_OUTLINE && depth >= 0.0) depth = min(volume_loop_depth(v, local.xz, outlines), v.shape.y - abs(local.y));
+    return volume_fade(v, depth);
+}
+// The same of a volume that is no outline.
+float volume_weight(Gpu_Volume v, float3 p) {
+    return v.kind.x == SHAPE_UNBOUNDED ? 1.0 : volume_fade(v, shape_depth(v.kind.x, volume_local(v, p), v.shape.xyz));
 }
 
 // value after a volume of weight w whose own value is by: replaced by it, or added.

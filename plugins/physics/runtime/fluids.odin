@@ -60,20 +60,21 @@ waves_reach :: proc "contextless" (waves:Surface_Waves) -> f32 {
 // characters swim in, where the Volume of its entity says: a Plane is
 // everything under the height of the entity, a Box its volume, with the top
 // as the surface (a lake in its basin, a pool); the yaw of the entity turns a
-// box and its current. A volume.Spline on the entity makes it water along its
+// box and its current. A Sphere, a Capsule or a Cylinder is filled to its
+// highest point, however the entity turns it, and holds still. A volume.Spline on the entity makes it water along its
 // path instead (a river), as deep as the height of its points, flowing along it
 // at their speed and across and up by its current, whose z is zero; its
 // surface never rises from the first point to the last. With density zero, the
-// air of a box that takes the fluid of lower priority out of where it is: a
+// air of a volume with an end that takes the fluid of lower priority out of where it is: a
 // base under the sea, a room that floods as the floor of its air rises (fill).
 // Where two fluids meet, or two dry boxes, the one of higher priority decides.
 // A fluid ends at its border.
-@(component,replicated,shared,description="Water or another fluid in the Volume of its entity, a Plane (a sea) or a Box (a lake, a pool), or along the Spline of its entity (a river): bodies float in it by their density and characters swim in it. With density 0, a dry box that takes out the fluid of lower priority, as the air of a base under the sea; its fill is how much of it has flooded.")
+@(component,replicated,shared,description="Water or another fluid in the Volume of its entity, a Plane (a sea), a Box or an Outline (a lake, a pool), a Sphere, a Capsule or a Cylinder, or along the Spline of its entity (a river): bodies float in it by their density and characters swim in it. With density 0, a dry volume that takes out the fluid of lower priority, as the air of a base under the sea; its fill is how much of it has flooded.")
 Fluid :: struct {
-    density:f32 `mirai:"min=0,unit=kg/m3"`, // 1000 fresh water, 1025 the sea; 0: dry, only in a box
+    density:f32 `mirai:"min=0,unit=kg/m3"`, // 1000 fresh water, 1025 the sea; 0: dry, only in a volume with an end
     current:[3]f32 `mirai:"unit=m/s"`,      // in the frame of the entity; of a river, across it (+X to its right) and up, along it the speed of its points
     priority:i32,                           // where fluids or dry boxes meet, the higher decides
-    fill:f32 `mirai:"min=0,max=1"`,         // of a dry box, the share of its height the fluid under it took back from its floor up: 0 dry, 1 flooded whole
+    fill:f32 `mirai:"min=0,max=1"`,         // of a dry volume, the share of its height the fluid under it took back from its floor up: 0 dry, 1 flooded whole
 }
 
 FLUID_DEFAULT :: Fluid{density=1000}
@@ -209,6 +210,11 @@ Fluid_Link :: struct {
     refused:bool,
 }
 
+// The solid of a fluid or an air of the shape Round.
+fluid_round :: proc "contextless" (desc:Fluid_Desc) -> mm.Revolution {
+    return {center=desc.position,axis=desc.axis,radius=desc.radius,half=desc.half,caps=desc.caps}
+}
+
 // A volume as the simulation has it, for those that look at the fluids of a region: navigation, drawing.
 Fluid_Info :: struct {
     entity:core.Entity,
@@ -242,7 +248,7 @@ fluids_in :: proc(physics:core.Ref(Physics_State),box:mm.Aabb,out:[]Fluid_Info) 
         for handle,i in found[:batch] {
             desc,_:=sim.fluid_desc(w,handle)
             bounds:=sim.fluid_bounds(w,handle)
-            top:=desc.shape==.Path?bounds.max.y:desc.position.y
+            top:=desc.shape==.Path || desc.shape==.Round?bounds.max.y:desc.position.y
             out[written+i]={entity=core.Entity(desc.user_data),fluid=handle,desc=desc,bounds=bounds,top=top}
         }
         written+=batch
@@ -369,6 +375,12 @@ fluids_sync :: proc(
             }
             for &p in points {p.position=world.position+mm.quat_rotate(turn,{p.position.x,0,p.position.z})}
             shaped=true
+        } else if has_region && (region.shape==.Sphere || region.shape==.Capsule || region.shape==.Cylinder) {
+            r:=volume.revolution(region,world)
+            box:=mm.revolution_bounds(r)
+            desc.shape,desc.axis,desc.radius,desc.half,desc.caps=.Round,r.axis,r.radius,r.half,r.caps
+            desc.depth=(box.max.y-box.min.y)*(fluid.density>0?1:1-clamp(fluid.fill,0,1))
+            shaped=true
         } else if row:=splines!=nil?core.row_of(splines,e):-1;row>=0 {
             points=laid[:copy(laid[:],volume.spline_points(&splines.values[row]))]
             for &p in points {p.position=volume.spline_lay(ground,world,p.position,p.height)}
@@ -381,6 +393,8 @@ fluids_sync :: proc(
         if waves!=nil {raised,has_waves=core.get(waves,e)}
         if has_waves && shaped && desc.shape==.Prism && raised.model==.Fourier {
             core.report(problems,e,"physics.fluid_waves","its Fluid_Waves of the model Fourier makes no waves: a spectral sea fills a Plane, and a box or an outline holds still water; use the model Gerstner or a Volume of shape Plane")
+        } else if has_waves && shaped && desc.shape==.Round {
+            core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a Sphere, a Capsule or a Cylinder holds still water; use a Volume of shape Box or Outline, or remove the Fluid_Waves")
         } else if has_waves && shaped && desc.shape!=.Path {
             desc.waves=fluid_waves_of(raised,yaw,volume_wind(winds,{volumes,worlds,parents,sections,splines},world.position))
         } else if has_waves && shaped {
@@ -392,8 +406,8 @@ fluids_sync :: proc(
             }
         }
         l:=core.entity_map_get(&state.fluids,e)
-        if shaped && desc.shape==.Prism && fluid.density<=0 && fluid.fill>=1 {
-            // A dry box flooded whole holds no air: the fluid under it is whole again.
+        if shaped && (desc.shape==.Prism || desc.shape==.Round) && fluid.density<=0 && fluid.fill>=1 {
+            // A dry volume flooded whole holds no air: the fluid under it is whole again.
             if l!=nil && sim.fluid_valid(w,l.fluid) {
                 sim.fluid_destroy(w,l.fluid)
                 l.fluid,l.desc,l.refused,changed={},desc,false,true
@@ -425,11 +439,11 @@ fluids_sync :: proc(
         if desc.shape==.Path {
             core.report(problems,e,"physics.fluid_path","its Fluid is not made along its path: water along a path needs a Fluid of density above 0 whose current along the path (z) is 0, since it flows along at the speed of its points, and from 2 to %d points of its Spline, each finite with width and height above 0 and apart from the next; fix its density, its current or its points",volume.SPLINE_POINTS)
         } else if !shaped {
-            core.report(problems,e,"physics.fluid","its Fluid is not made: a fluid fills a Volume of shape Plane (a sea: everything under its entity), Box (a pool) or Outline (a lake: the loop of the points of its Spline), or follows the Spline of its entity (a river); add that Volume (volume.plane, volume.box, volume.outline) or a Spline")
+            core.report(problems,e,"physics.fluid","its Fluid is not made: a fluid fills a Volume of shape Plane (a sea: everything under its entity), Box (a pool), Outline (a lake: the loop of the points of its Spline), Sphere, Capsule or Cylinder, or follows the Spline of its entity (a river); add that Volume (volume.plane, volume.box, volume.outline, volume.sphere, volume.capsule, volume.cylinder) or a Spline")
         } else if region.shape==.Plane && fluid.density<=0 {
-            core.report(problems,e,"physics.fluid","its Fluid is not made: a plane of density 0 would be dry everywhere; give it a density above 0, or a Volume of shape Box or Outline for a dry volume")
-        } else if desc.shape==.Prism && !volume.valid(region,world,volume.spline_outline(splines,e)) || desc.density<=0 && desc.waves.count>0 {
-            core.report(problems,e,"physics.fluid","its Fluid is not made: a box needs extents above 0 on every axis, an outline a height and 3 to %d points of its Spline that close some area, and a dry one no Fluid_Waves; fix its Volume, its Spline or its waves",volume.SPLINE_POINTS)
+            core.report(problems,e,"physics.fluid","its Fluid is not made: a plane of density 0 would be dry everywhere; give it a density above 0, or a Volume with an end (Box, Outline, Sphere, Capsule, Cylinder) for a dry volume")
+        } else if (desc.shape==.Prism || desc.shape==.Round) && !volume.valid(region,world,volume.spline_outline(splines,e)) || desc.density<=0 && desc.waves.count>0 {
+            core.report(problems,e,"physics.fluid","its Fluid is not made: a box needs extents above 0 on every axis, a sphere, a capsule or a cylinder a radius above 0 and a cylinder a half height above 0, an outline a height and 3 to %d points of its Spline that close some area, and a dry one no Fluid_Waves; fix its Volume, its Spline or its waves",volume.SPLINE_POINTS)
         } else {
 
             core.report(problems,e,"physics.fluids","its Fluid is not made: the %d fluids of Physics_Settings.fluids are in use, or its values are not finite; raise fluids",len(w.fluids))

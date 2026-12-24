@@ -12,7 +12,7 @@ import "mirai:std/spatial"
 // nothing else. What happens in it is another component of the same entity,
 // of the library that does it: a value that changes by zone (Gravity, Wind,
 // Audio_Reverb, View_Volume, fog), a fluid, a force, a navigation area, what
-// bends the grass. With the plugin physics a box or a sphere also tells the
+// bends the grass. With the plugin physics one with an end also tells the
 // game what bodies go in and out of it (Physics_Events.overlap_begin and
 // overlap_end). Without a Volume a zone value rules the whole world; one of how
 // a view looks (View_Volume, Lens_Volume) on the entity of a camera, only what
@@ -45,9 +45,14 @@ Volume_Shape :: enum u8 {
     Sphere,    // extents.x: its radius
     Plane,     // everything under the plane through the entity whose normal is its up (+Y): a sea, a pit
     Outline,   // the column over the loop of the points of the Spline of its entity (their x and z in its frame), extents.y half its height: a lake, a valley
+    Capsule,   // along its up (+Y): extents.x its radius, extents.y half of its straight part, past which it ends round: a hull, a cave
+    Cylinder,  // along its up (+Y): extents.x its radius, extents.y half its height: a silo, a round pool
 }
 
-@(component,replicated,description="Where what its entity does happens: a zone value (Gravity, Wind, Audio_Reverb, View_Volume), a fluid, a force, a navigation area; with physics a box or a sphere also reports the bodies that go in and out. The whole world, a box or a sphere scaled by the entity, everything under the plane of the entity, or the column over the loop of the points of its Spline (a lake, a valley).")
+// The kind of a Gpu_Volume that holds nothing: an outline past the room of its table.
+VOLUME_NONE :: len(Volume_Shape)
+
+@(component,replicated,description="Where what its entity does happens: a zone value (Gravity, Wind, Audio_Reverb, View_Volume), a fluid, a force, a navigation area; with physics one with an end also reports the bodies that go in and out. The whole world, a box, a sphere, a capsule or a cylinder scaled by the entity, everything under the plane of the entity, or the column over the loop of the points of its Spline (a lake, a valley).")
 Volume :: struct {
     shape:Volume_Shape,
     extents:[3]f32 `mirai:"min=0,unit=m"`,
@@ -70,6 +75,11 @@ ZONE_DEFAULT :: Zone{blend=1}
 box :: proc "contextless" (half:[3]f32) -> Volume {return {shape=.Box,extents=half}}
 // A sphere of that radius, scaled by the entity.
 sphere :: proc "contextless" (radius:f32) -> Volume {return {shape=.Sphere,extents={radius,0,0}}}
+// Along the up (+Y) of the entity: a cylinder of that radius from -half_height to half_height that ends in half
+// spheres, scaled by the entity.
+capsule :: proc "contextless" (radius,half_height:f32) -> Volume {return {shape=.Capsule,extents={radius,half_height,0}}}
+// Along the up (+Y) of the entity, from -half_height to half_height, scaled by the entity.
+cylinder :: proc "contextless" (radius,half_height:f32) -> Volume {return {shape=.Cylinder,extents={radius,half_height,0}}}
 // Everything under the entity, as its up (+Y) says where under is.
 plane :: proc "contextless" () -> Volume {return {shape=.Plane}}
 // The whole world; under a section, the box of its section.
@@ -126,6 +136,15 @@ Hits :: struct {
     count:int,
 }
 
+// A sphere, a capsule or a cylinder placed at pose, in the world. A round
+// volume stays round: across its axis it takes the largest scale, a sphere of
+// the three.
+revolution :: proc "contextless" (v:Volume,pose:mm.Transform) -> mm.Revolution {
+    scale:=linalg.abs(pose.scale)
+    if v.shape==.Sphere {return {center=pose.position,axis={0,1,0},radius=v.extents.x*max(scale.x,scale.y,scale.z),caps=true}}
+    return {center=pose.position,axis=mm.quat_rotate(pose.rotation,[3]f32{0,1,0}),radius=v.extents.x*max(scale.x,scale.z),half=v.extents.y*scale.y,caps=v.shape==.Capsule}
+}
+
 // How far inside a volume placed at pose a point is, m: below 0 outside it;
 // max(f32) for an unbounded one. A size, a pose or a point that is not a
 // number is outside. outline: the points of an Outline (spline_outline).
@@ -140,9 +159,8 @@ depth :: proc "contextless" (v:Volume,pose:mm.Transform,point:[3]f32,outline:[]m
         // min leaves out what is not a number.
         if in_axis.x!=in_axis.x || in_axis.y!=in_axis.y || in_axis.z!=in_axis.z {return -max(f32)}
         d=min(in_axis.x,in_axis.y,in_axis.z)
-    case .Sphere:
-        scale:=linalg.abs(pose.scale)
-        d=v.extents.x*max(scale.x,scale.y,scale.z)-linalg.length(point-pose.position)
+    case .Sphere,.Capsule,.Cylinder:
+        return mm.revolution_depth(revolution(v,pose),point)
     case .Plane:
         d=-linalg.dot(mm.quat_rotate(pose.rotation,[3]f32{0,1,0}),point-pose.position)
     case .Outline:
@@ -172,9 +190,8 @@ overlaps :: proc "contextless" (v:Volume,pose:mm.Transform,box:spatial.Aabb,outl
         half:=v.extents*scale
         if !finite(half) || !(half.x>=0 && half.y>=0 && half.z>=0) {return false}
         return mm.obb_overlaps({pose.position,pose.rotation,half},{spatial.aabb_center(box),1,spatial.aabb_extents(box)})
-    case .Sphere:
-        radius:=v.extents.x*max(scale.x,scale.y,scale.z)
-        return radius>=0 && mm.sphere_overlaps_aabb({pose.position,radius},box)
+    case .Sphere,.Capsule,.Cylinder:
+        return mm.revolution_overlaps_aabb(revolution(v,pose),box)
     case .Plane:
         // The corner of the box that is deepest under the plane.
         up:=mm.quat_rotate(pose.rotation,[3]f32{0,1,0})
@@ -224,9 +241,10 @@ valid :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point=
     case .Box:
         half:=v.extents*scale
         return half.x>0 && half.y>0 && half.z>0 && finite(half)
-    case .Sphere:
-        radius:=v.extents.x*max(scale.x,scale.y,scale.z)
-        return radius>0 && radius<=max(f32)
+    case .Sphere,.Capsule,.Cylinder:
+        // A capsule without a straight part is a sphere.
+        r:=revolution(v,pose)
+        return r.radius>0 && r.radius<=max(f32) && (r.half>0 || bool(r.caps) && r.half==0) && r.half<=max(f32)
     case .Outline:
         if len(outline)<3 || len(outline)>SPLINE_POINTS {return false}
         for p in outline {if !finite(p.position) {return false}}
@@ -264,9 +282,8 @@ size :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point=n
     case .Box:
         half:=v.extents*scale
         return 8*half.x*half.y*half.z
-    case .Sphere:
-        r:=v.extents.x*max(scale.x,scale.y,scale.z)
-        return 4.18879*r*r*r
+    case .Sphere,.Capsule,.Cylinder:
+        return mm.revolution_volume(revolution(v,pose))
     case .Unbounded,.Plane:
     }
     return max(f32)
@@ -289,9 +306,8 @@ bounds :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point
     case .Box:
         h:=v.extents*scale
         half=linalg.abs(mm.quat_rotate(pose.rotation,{h.x,0,0}))+linalg.abs(mm.quat_rotate(pose.rotation,{0,h.y,0}))+linalg.abs(mm.quat_rotate(pose.rotation,{0,0,h.z}))
-    case .Sphere:
-        r:=v.extents.x*max(scale.x,scale.y,scale.z)
-        half={r,r,r}
+    case .Sphere,.Capsule,.Cylinder:
+        return mm.revolution_bounds(revolution(v,pose))
     case .Plane:
         all:=spatial.Aabb{{-max(f32),-max(f32),-max(f32)},{max(f32),max(f32),max(f32)}}
         up:=mm.quat_rotate(pose.rotation,[3]f32{0,1,0})
@@ -306,9 +322,12 @@ bounds :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point
     return {pose.position-half,pose.position+half}
 }
 
+// Whether a goes under b where both hold a point: the order hits are applied in.
+hit_below :: proc "contextless" (a,b:Hit) -> bool {return a.priority<b.priority || a.priority==b.priority && a.size>b.size}
+
 @(private)
 hits_add :: proc "contextless" (h:^Hits,hit:Hit) {
-    below :: proc "contextless" (a,b:Hit) -> bool {return a.priority<b.priority || a.priority==b.priority && a.size>b.size}
+    below :: hit_below
     at:=h.count
     if at==HITS_CAPACITY {
         if below(hit,h.hits[0]) {return}
@@ -324,7 +343,6 @@ hits_add :: proc "contextless" (h:^Hits,hit:Hit) {
     h.hits[at]=hit
 }
 
-@(private)
 hit_of :: proc "contextless" (row:int,v:Volume,pose:mm.Transform,outline:[]mm.Path_Point,zone:Zone,weight:f32) -> Hit {
     return {row=i32(row),weight=weight,add=zone.mode==.Add,priority=zone.priority,size=size(v,pose,outline)}
 }
@@ -436,7 +454,7 @@ Index :: struct {
     made:bool,
     places:[dynamic]Place,     // one per row of the value
     unbounded:Hits,            // the unbounded ones, weight 1, in the order they apply
-    tree:spatial.Dynamic_Tree, // the boxes and the spheres, by their row
+    tree:spatial.Dynamic_Tree, // those with an end, by their row
     planes:[dynamic]i32,       // the rows of the planes, which no box of a tree bounds
 }
 
@@ -515,9 +533,9 @@ index_update :: proc(ix:^Index,at:Where,table:^core.Table($T,$A)) -> (changed,ok
         append(&ix.places,p)
         if !p.rules {continue}
         switch p.volume.shape {
-        case .Unbounded:            hits_add(&ix.unbounded,hit_of(row,p.volume,p.pose,nil,p.zone,1))
-        case .Plane:                planes+=1
-        case .Box,.Sphere,.Outline: bounded+=1
+        case .Unbounded: hits_add(&ix.unbounded,hit_of(row,p.volume,p.pose,nil,p.zone,1))
+        case .Plane:     planes+=1
+        case .Box,.Sphere,.Outline,.Capsule,.Cylinder: bounded+=1
         }
     }
     if reserve(&ix.planes,planes)!=nil {
@@ -538,7 +556,7 @@ index_update :: proc(ix:^Index,at:Where,table:^core.Table($T,$A)) -> (changed,ok
         #partial switch p.volume.shape {
         case .Plane:
             append(&ix.planes,i32(row))
-        case .Box,.Sphere,.Outline:
+        case .Box,.Sphere,.Outline,.Capsule,.Cylinder:
             if box:=bounds(p.volume,p.pose,p.outline);spatial.aabb_valid(box) {spatial.dynamic_tree_insert(&ix.tree,box,u64(row))}
         }
     }
@@ -588,13 +606,7 @@ ordered :: proc(at:Where,table:^core.Table($T,$A),rows:[]i32) -> int {
     return n
 }
 
-// volume.slang Gpu_Volume: where a volume is, for volume_weight on the GPU.
-Gpu_Volume :: struct {
-    to_local:[3][4]f32, // rows: from the world to the volume, turned and moved, not scaled; of an outline, to the middle of its box
-    shape:[4]f32,       // xyz half its size along each axis, metres (x the radius of a sphere; of an outline, of its box); w its blend
-    kind:[4]u32,        // x 0 unbounded, 1 box, 2 sphere, 3 plane, 4 outline, 5 an outline past the room of its table; y 1 when it adds; of an outline z its first point in its Gpu_Outlines, w how many
-}
-#assert(size_of(Gpu_Volume)==80)
+Gpu_Volume :: abi.Gpu_Volume
 
 VOLUME_OUTLINE_POINTS :: abi.VOLUME_OUTLINE_POINTS // of the outlines of one table; past it an outline weighs 0
 
@@ -612,11 +624,13 @@ gpu_volume :: proc "contextless" (v:Volume,pose:mm.Transform,zone:Zone,outline:[
     switch v.shape {
     case .Unbounded,.Plane:
     case .Box:    g.shape.xyz=v.extents*scale
-    case .Sphere: g.shape.x=v.extents.x*max(scale.x,scale.y,scale.z)
+    case .Sphere,.Capsule,.Cylinder:
+        r:=revolution(v,pose)
+        g.shape.xyz={r.radius,r.half+(r.caps?r.radius:0),r.radius}
     case .Outline:
         first:=outlines!=nil?int(outlines.count.x):VOLUME_OUTLINE_POINTS
         if !valid(v,pose,outline) || first+len(outline)>VOLUME_OUTLINE_POINTS {
-            g.kind.x=5
+            g.kind.x=VOLUME_NONE
             break
         }
         low,high:=[2]f32{max(f32),max(f32)},[2]f32{-max(f32),-max(f32)}
@@ -640,6 +654,42 @@ gpu_volume :: proc "contextless" (v:Volume,pose:mm.Transform,zone:Zone,outline:[
         g.to_local[i]={m[i][0],m[i][1],m[i][2],f32(-(f64(m[i][0])*f64(pose.position.x)+f64(m[i][1])*f64(pose.position.y)+f64(m[i][2])*f64(pose.position.z)))}
     }
     return
+}
+
+// Moves an outline of gpu_volume to other outlines, those of the volumes a
+// view takes; without room there it holds nothing.
+gpu_volume_move :: proc "contextless" (g:^Gpu_Volume,from,to:^Gpu_Outlines) {
+    if g.kind.x!=u32(Volume_Shape.Outline) {return}
+    first:=to.count.x
+    if first+g.kind.w>VOLUME_OUTLINE_POINTS {
+        g.kind={VOLUME_NONE,g.kind.y,0,0}
+        return
+    }
+    for i in 0..<g.kind.w {
+        source,target:=g.kind.z+i,first+i
+        point:=from.rows[source>>1].xy if source&1==0 else from.rows[source>>1].zw
+        if target&1==0 {to.rows[target>>1].xy=point} else {to.rows[target>>1].zw=point}
+    }
+    to.count.x+=g.kind.w
+    g.kind.z=first
+}
+
+// How far inside a volume of gpu_volume a point is, by the same places (gpu_volume_relative): depth without the
+// blend. Of an outline, by its box: it can have holes anywhere in it.
+gpu_volume_depth :: proc "contextless" (g:Gpu_Volume,point:[3]f32) -> f32 {
+    if g.kind.x>=VOLUME_NONE {return -max(f32)}
+    local:[3]f32
+    for row,j in g.to_local {local[j]=linalg.dot(row.xyz,point)+row.w}
+    shape:=Volume_Shape(g.kind.x)
+    if shape==.Capsule {return depth(capsule(g.shape.x,g.shape.y-g.shape.x),mm.TRANSFORM_IDENTITY,local)}
+    return depth({shape=shape==.Outline?.Box:shape,extents=g.shape.xyz},mm.TRANSFORM_IDENTITY,local)
+}
+
+// The weight of a volume of gpu_volume at a point, by the same places, as volume_weight of the shaders.
+gpu_volume_weight :: proc "contextless" (g:Gpu_Volume,point:[3]f32) -> f32 {
+    d:=gpu_volume_depth(g,point)
+    if !(d>=0) {return 0}
+    return g.shape.w>0?min(d/g.shape.w,1):1
 }
 
 // A volume of gpu_volume for a shader whose places are relative to origin

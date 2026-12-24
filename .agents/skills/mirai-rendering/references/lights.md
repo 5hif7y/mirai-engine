@@ -76,8 +76,8 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
 - Each listed lamp has a single index, in tree order. A pixel evaluates its own material,
   normal, cone, range and requested share once per lamp. When a list exceeds its capacity or
   the global word pool, the whole cell uses the bounded tree walk. `Stats.light_lists.walked`
-  counts such cells. A partial list is never shaded. Opaque forward fragments
-  (`forward_opaque.slang`, `MIRAI_LIGHTS_EACH`) take each light of such a cell that reaches them
+  counts such cells. A partial list is never shaded. Opaque forward fragments, blends, overlays
+  and glass points (`MIRAI_LIGHTS_EACH`) take each light of such a cell that reaches them
   by itself instead (`lights_each`): exact, one copy of the lobes and no walk of groups to
   compile, at a cost that grows with the lights that reach the point.
 - Each cell of the [light grid](#direct-light-of-a-view) lists, over its box and every normal,
@@ -88,8 +88,9 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. The view supplies the same
   `frame.light_grid` and `frame.light_cells` to the sampling table and to `grid_lights(position)`.
   The first pass that needs the grid fills it. Visibility shading, glass points, forward blends,
-  probe hits and fog read one list texture across views. Each lamp contributes its own share
-  for bounces or scattering. `grid_lights_lighting` adds GPU lights from their own hash grid.
+  overlays, probe hits and fog read one list texture across views. Each lamp contributes its own
+  share for bounces or scattering. `grid_lights_lighting` adds GPU lights from their own hash
+  grid.
 - **Forward blends (`translucent.frag`):** Lit blends go through the glass layers; what lies
   past them (`Glass_Overflow`, constant `lit`) takes up to `min(light_budget, TRANSLUCENT_LIGHTS)`
   brightest lights of the same grid unshadowed and the sun from 1 map texel, tracing no ray

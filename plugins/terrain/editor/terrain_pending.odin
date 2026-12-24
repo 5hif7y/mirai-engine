@@ -124,7 +124,7 @@ pending_preview :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Re
     p.shown=false
     p.brush=brush
     if p.kind==.Ramp && linalg.length(p.b.xz-p.a.xz)<stroke.source.cell {return}
-    change:=terrain.source_edit(&stroke.source,brush)
+    change:=stroke_edit(s,tool,world,brush)
     if change.error!=.None {edit_error(s,change.error,brush.kind);return}
     p.low,p.high,p.shown=change.low,change.high,change.changed
     stroke_changed(stroke,change)

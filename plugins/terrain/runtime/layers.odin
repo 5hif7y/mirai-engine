@@ -259,8 +259,9 @@ weights_size :: proc "contextless" (s:^Source) -> [3]int {
 weights_init :: proc(s:^Source) -> bool {return grid_init(&s.weights,weights_size(s),WEIGHTS_FIRST,s.allocator)}
 
 // The painted weights at a local point: trilinear between the samples of a
-// Volume, bilinear over x and z otherwise.
-source_weights_at :: proc "contextless" (s:^Source,p:[3]f32) -> (w:Layer_Mix) {
+// Volume, bilinear over x and z otherwise. edges: with those of the terrains
+// that own its sides.
+source_weights_at :: proc "contextless" (s:^Source,p:[3]f32,edges:^[SIDES]Edge_Read=nil) -> (w:Layer_Mix) {
     g:=&s.weights
     at:=(p-source_origin(s))/s.cell
     first:[3]int
@@ -279,7 +280,10 @@ source_weights_at :: proc "contextless" (s:^Source,p:[3]f32) -> (w:Layer_Mix) {
             if g.size[axis]==1 && offset[axis]==1 {share=0;break}
             share*=offset[axis]==1?t[axis]:1-t[axis]
         }
-        if share>0 {w+=weights_float(grid_value(g,first+offset))*share}
+        if share<=0 {continue}
+        value:=grid_value(g,first+offset)
+        if other,at,owned:=edge_owner(s,edges,first+offset);owned {value=grid_value(&other.weights,at)}
+        w+=weights_float(value)*share
     }
     return
 }

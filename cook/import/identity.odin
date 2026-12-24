@@ -153,12 +153,14 @@ part_target :: proc(w:^Writer,p:^Part) -> string {
     }
 }
 
-// Whether a text field holds text, as text_set would write it there.
+// Whether a text field holds text, as text_set would write it there. The field
+// is cut the same way: a file may hold a text that fills it, without a NUL.
 @(private)
 text_is :: proc(field:[]u8,text:string) -> bool {
-    written:[260]u8
-    asset.text_set(written[:len(field)],text)
-    return slice.equal(field,written[:len(field)])
+    held,written:[260]u8
+    base.text_set(held[:len(field)],base.text_get(field))
+    base.text_set(written[:len(field)],text)
+    return held==written
 }
 
 // The id, the scratch file and the output of the root of an import: the

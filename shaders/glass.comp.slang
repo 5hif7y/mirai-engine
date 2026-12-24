@@ -40,8 +40,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
                 Material m = material_row(ids.x, material_values_of(ids.y));
                 float behind = opaque_depth(uv);
                 float path = max(behind - depth, 0.0) * length(view_ray(uv));
-                color = sheet_filtered(m, glass_roughness(surface), uv, behind, color, path,
-                                       material_absorption(m, path));
+                float3 through = solid_way(m, ids.y, position_from_depth(uv, depth), view_direction(uv), path, SOLID_TOP_UNKNOWN).through;
+                color = sheet_filtered(m, glass_roughness(surface), uv, behind, color, path, through);
                 wet_effect[p] = float4(finite_or_zero(color), 0.0);
                 coverage = 0.0;
             } else {

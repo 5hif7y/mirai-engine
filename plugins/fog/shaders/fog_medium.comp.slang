@@ -7,7 +7,7 @@
 // ones as they are now; none in a cell behind everything its column and those
 // around it see. And the word of each block in the blocks texture
 // (fog_cells.slang FOG_BLOCK_*): whether a cell of it holds a medium or
-// glows, what volumes reach it, which lights may reach it and whether what
+// glows, which lights may reach it and whether what
 // lights it changed since the frame before, for the passes after it to light
 // only what needs it, each block as the class it is. It empties the places of
 // the lists of fog_blocks.comp.
@@ -73,7 +73,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     GroupMemoryBarrierWithGroupSync();
     float3 block_center, block_extent;
     fog_group_bounds(id, block_center, block_extent);
-    uint volumes = fog_group_volumes(block_center, block_extent);
+    uint2 volumes = fog_group_volumes(block_center, block_extent);
     uint bits = 0u;
     if (all(id.xy < fog.grid.xy) && id.z < fog.grid.z) {
         float4 medium = float4(0.0);
@@ -88,8 +88,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
             float3 shafts, local_shafts, glow;
             float4 field_loss;
             float g;
+            float2 dims;
             medium = fog_medium(center, footprint, position_from_depth(uv, near),
-                                view_ray(uv) * (far - near), volumes, true, mean, shafts, local_shafts, glow, g, field_loss);
+                                view_ray(uv) * (far - near), volumes, true, mean, shafts, local_shafts, glow, g, field_loss, dims);
 #ifdef FOG_FIELDS
             medium.rgb = float3(fog_amount(medium), field_loss.a, 0.0);
 #endif
@@ -103,10 +104,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     if (index == 0u) {
         uint word = fog_block_bits;
 #ifdef FOG_FIELDS
-        if ((volumes & fog.fields) != 0u) word |= FOG_BLOCK_CHANGED | FOG_BLOCK_FIELD;
+        if (fog_set_any(volumes & fog.fields)) word |= FOG_BLOCK_CHANGED | FOG_BLOCK_FIELD;
 #endif
         if ((word & FOG_BLOCK_MEDIUM) != 0u) word |= fog_block_lights(block_center, block_extent);
-        blocks[group] = word | (volumes << FOG_BLOCK_VOLUMES);
+        blocks[group] = word;
+        blocks[fog_mask_at(0u, group)] = volumes.x;
+        blocks[fog_mask_at(1u, group)] = volumes.y;
         uint at = fog_block_index(group);
         blocks[fog_list_at(FOG_LIST_LIT, at)] = FOG_LIST_NONE;
         blocks[fog_list_at(FOG_LIST_CUT, at)] = FOG_LIST_NONE;
